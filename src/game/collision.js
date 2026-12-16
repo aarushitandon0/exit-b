@@ -47,9 +47,28 @@ export function circleHitsSolid(map, px, pz, r, blocked = null, doorMask = null,
 }
 
 /**
+ * Does a circle at (px, pz) with radius r overlap any of `circles`
+ * ([{ x, z, radius }])? Used to stop the player walking through NPCs.
+ */
+export function circleHitsCircles(px, pz, r, circles) {
+  if (!circles) return false
+  for (let i = 0; i < circles.length; i++) {
+    const c = circles[i]
+    const cr = c.radius ?? c.r ?? 0
+    const rr = r + cr
+    const dx = px - c.x
+    const dz = pz - c.z
+    if (dx * dx + dz * dz < rr * rr) return true
+  }
+  return false
+}
+
+/**
  * Move a circle by (dx, dz), resolving each axis separately so the player
  * slides along walls instead of sticking to them. Sub-steps keep fast
- * movement from tunnelling through thin walls.
+ * movement from tunnelling through thin walls. `circles` is an optional
+ * additive list of dynamic circle obstacles ([{ x, z, radius }]) — NPCs —
+ * checked alongside the grid; existing callers that omit it are unchanged.
  */
 export function moveWithCollision(
   map,
@@ -61,6 +80,7 @@ export function moveWithCollision(
   blocked = null,
   doorMask = null,
   outside = null,
+  circles = null,
 ) {
   const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.2))
   const stepX = dx / steps
@@ -70,8 +90,18 @@ export function moveWithCollision(
   let nz = z
 
   for (let i = 0; i < steps; i++) {
-    if (!circleHitsSolid(map, nx + stepX, nz, radius, blocked, doorMask, outside)) nx += stepX
-    if (!circleHitsSolid(map, nx, nz + stepZ, radius, blocked, doorMask, outside)) nz += stepZ
+    if (
+      !circleHitsSolid(map, nx + stepX, nz, radius, blocked, doorMask, outside) &&
+      !circleHitsCircles(nx + stepX, nz, radius, circles)
+    ) {
+      nx += stepX
+    }
+    if (
+      !circleHitsSolid(map, nx, nz + stepZ, radius, blocked, doorMask, outside) &&
+      !circleHitsCircles(nx, nz + stepZ, radius, circles)
+    ) {
+      nz += stepZ
+    }
   }
 
   return { x: nx, z: nz }

@@ -6,7 +6,7 @@
 // Preallocates every array up front; update() takes positional numbers and
 // allocates nothing, so it is safe to call every frame from the game loop.
 
-import { RESULT } from './constants.js'
+import { NPC, RESULT } from './constants.js'
 
 export function createRunLog() {
   const cap = RESULT.recorder.maxSamples
@@ -47,6 +47,15 @@ export function createRunLog() {
     timeOfGrab: null, // round elapsed seconds when the grab started
     liftEntered: false, // true if the player walked into a lift cell
     closestLiftDistance: RESULT.recorder.noLiftDistance, // cells: closest the player came to a lift
+    // coworker NPCs (mechanics 4, part 1)
+    shoutsCount: 0, // Q shouts this round
+    timeOfFirstShout: null, // round elapsed seconds of the first shout
+    npcsAlertedByShout: 0, // NPCs woken by a shout (working or milling in range)
+    npcsEvacuated: 0, // NPCs that started evacuating
+    npcsSafe: 0, // NPCs that reached the assembly point
+    npcsDown: 0, // NPCs that became NOT RESPONDING
+    bumps: 0, // player–NPC touches that caused a bump slowdown
+    npcStartMoveTimes: new Float32Array(NPC.count.max).fill(-1), // per NPC: round time they started moving (-1 = never)
   }
 
   let count = 0 // filled sample slots
@@ -79,6 +88,14 @@ export function createRunLog() {
     events.timeOfGrab = null
     events.liftEntered = false
     events.closestLiftDistance = RESULT.recorder.noLiftDistance
+    events.shoutsCount = 0
+    events.timeOfFirstShout = null
+    events.npcsAlertedByShout = 0
+    events.npcsEvacuated = 0
+    events.npcsSafe = 0
+    events.npcsDown = 0
+    events.bumps = 0
+    events.npcStartMoveTimes.fill(-1)
   }
 
   /** Called when the briefing clears and the round clock starts. */
@@ -134,6 +151,32 @@ export function createRunLog() {
   /** Call every frame with the current distance (cells) to the closest lift. */
   const noteLiftDistance = (distance) => {
     if (distance < events.closestLiftDistance) events.closestLiftDistance = distance
+  }
+
+  // Coworker NPC events (mechanics 4, part 1): counters + one-shot writes, no allocation.
+  const shout = (time) => {
+    events.shoutsCount += 1
+    if (events.timeOfFirstShout === null) events.timeOfFirstShout = time
+  }
+  const npcAlertedByShout = () => {
+    events.npcsAlertedByShout += 1
+  }
+  const npcEvacuated = () => {
+    events.npcsEvacuated += 1
+  }
+  const npcSafe = () => {
+    events.npcsSafe += 1
+  }
+  const npcDown = () => {
+    events.npcsDown += 1
+  }
+  const bump = () => {
+    events.bumps += 1
+  }
+  /** Record when NPC `index` first started moving (one-shot per NPC). */
+  const npcStartedMoving = (index, time) => {
+    if (index < 0 || index >= NPC.count.max) return
+    if (events.npcStartMoveTimes[index] < 0) events.npcStartMoveTimes[index] = time
   }
 
   /**
@@ -192,6 +235,13 @@ export function createRunLog() {
     belongingsGrabbed,
     liftEntered,
     noteLiftDistance,
+    shout,
+    npcAlertedByShout,
+    npcEvacuated,
+    npcSafe,
+    npcDown,
+    bump,
+    npcStartedMoving,
     events,
     arrays: { time, x, z, stance, breath, exposure, fireDist },
     get count() {

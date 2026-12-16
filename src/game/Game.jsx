@@ -21,7 +21,9 @@ import {
   findLookedLift,
   nearestLiftDistance,
 } from './liftBelongings.js'
-import { clearInteraction, setInteraction } from './hudStore.js'
+import { createNpcSystem } from './npc.js'
+import { createNpcVisuals } from './npcVisuals.js'
+import { clearInteraction, setInteraction, setTeam } from './hudStore.js'
 import Hud from './Hud.jsx'
 import { Briefing, ResultScreen } from './EndScreens.jsx'
 import {
@@ -35,6 +37,7 @@ import {
   LIFT,
   LIGHT,
   LOOK,
+  NPC,
   OUTSIDE,
   PLAYER,
   RESULT,
@@ -269,6 +272,23 @@ export default function Game({ map, onExit, onNextSeat }) {
     const round = new Round()
     roundRef.current = round
 
+    // ---- mechanics 4: coworker NPCs (runtime only, never in map JSON) -----
+    const npcs = createNpcSystem(map, {
+      blocked: furnish.blocked,
+      usualExit,
+      assembly,
+      seat: map.youAreHere,
+      doors,
+      belongings: furnish.belongings,
+      hooks: {
+        onEvacuate: () => runLog.npcEvacuated(),
+        onSafe: () => runLog.npcSafe(),
+        onDown: () => runLog.npcDown(),
+        onStartMove: (npc, time) => runLog.npcStartedMoving(npc.index, time),
+        onAlertedByShout: () => runLog.npcAlertedByShout(),
+      },
+    })
+
     // Door leaf swing: update only the instance matrix of doors whose
     // openAmount changed (no per-door meshes).
     const syncDoorLeaves = (force = false) => {
@@ -328,6 +348,19 @@ export default function Game({ map, onExit, onNextSeat }) {
     // ---- volumetric smoke visuals (puffs on Medium/Low, raymarch on High) ---
     const smokeVisuals = createSmokeVisuals(scene, renderer, camera, map)
 
+    // ---- coworker visuals: 4 instanced body meshes + pooled bubble sprites --
+    const npcVisuals = createNpcVisuals(scene, npcs, { map, doors })
+    npcVisuals.update(0, 0, player)
+
+    // shout / bump / team state
+    let shoutCooldown = 0
+    let shoutSeq = 0
+    let shoutAt = 0
+    let playerBumpTimer = 0
+    let teamTimer = 0
+    let lastTeamKey = ''
+    const npcCtx = { fire: null, smoke: null, doors: null, player: null, time: 0 }
+
     // feel: cough jitter + irritation overlay + audio hook (no sound yet)
     const irritationEl = irritationRef.current
     let coughTimer = 1.5
@@ -373,6 +406,16 @@ export default function Game({ map, onExit, onNextSeat }) {
       steppedOutdoor = false
       outdoorAmount = 0
       outside.reset()
+      // mechanics 4 reset: NPCs back to their desks, shout/bump/team cleared
+      npcs.reset()
+      npcVisuals.reset()
+      shoutCooldown = 0
+      shoutSeq = 0
+      shoutAt = 0
+      playerBumpTimer = 0
+      teamTimer = 0
+      lastTeamKey = ''
+      setTeam([])
       runLog.reset()
       // every new round (first start, Restart, Play again, R) opens on the briefing
       resultActive = false
@@ -532,6 +575,22 @@ export default function Game({ map, onExit, onNextSeat }) {
         }
         return
       }
+      if (e.code === 'KeyQ') {
+        // SHOUT "FIRE!": alerts WORKING / milling NPCs in range
+        e.preventDefault()
+        if (e.repeat) return
+        if (grabHold || liftFade) return
+        if (round.status !== 'playing' || shoutCooldown > 0) return
+        shoutCooldown = NPC.shout.cooldownSeconds
+        shoutSeq += 1
+        shoutAt = performance.now()
+        runLog.shout(round.elapsed)
+        npcs.shout(player.x, player.z, round.elapsed)
+        const hud = hudStateRef.current
+        hud.shoutSeq = shoutSeq
+        hud.shoutAt = shoutAt
+        return
+      }
       if (e.code === 'KeyG') {
         // cycle quality preset: high -> medium -> low -> high
         e.preventDefault()
@@ -647,8 +706,32 @@ export default function Game({ map, onExit, onNextSeat }) {
     const observer = new ResizeObserver(resize)
     observer.observe(host)
 
+    // small debug hooks (same idea as window.__exitbStats) for browser tests
+    window.__exitbNpcs = npcs
+    window.__exitbPlayer = player
+
     // ---- simulation -------------------------------------------------------
     const held = (...codes) => codes.some((c) => keys.has(c))
+
+    // Advance the coworker NPCs against the current sim state (logic ticks at
+    // 10 Hz inside npcs.update; movement is interpolated every frame).
+    const updateNpcs = (dt) => {
+      npcCtx.fire = sim
+      npcCtx.smoke = smoke
+      npcCtx.doors = doors
+      npcCtx.player = player
+      npcCtx.time = round.elapsed
+      npcs.update(dt, npcCtx)
+    }
+
+    // Team status list: only push to the HUD store when a name/state changes.
+    const syncTeam = () => {
+      let key = ''
+      for (const npc of npcs.npcs) key += `${npc.index}:${npc.teamState}|`
+      if (key === lastTeamKey) return
+      lastTeamKey = key
+      setTeam(npcs.npcs.map((npc) => ({ id: npc.id, name: npc.name, state: npc.teamState })))
+    }
 
     // One fast-forward chunk of the existing sims (belongings grab penalty):
     // fire spreads, smoke steps, doors re-check and the round timer loses the
@@ -663,6 +746,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       const eye = PLAYER.eyeHeight - crouchAmount * (PLAYER.eyeHeight - CROUCH.height)
       const exp = smoke.exposureAt(player.x, player.z, eye)
       round.update(chunk, { smoke: exp, crouching: crouchAmount > 0.5, burned: onFireChunk })
+      updateNpcs(chunk)
     }
 
     // Round just ended: freeze the sims and raise the result overlay over the
@@ -717,9 +801,16 @@ export default function Game({ map, onExit, onNextSeat }) {
         hud.liftWarning = false
         hud.grabReading = false
         hud.carrying = carrying
+        hud.npcs = npcs.npcs
+        hud.shoutSeq = shoutSeq
+        hud.shoutAt = shoutAt
         if (round.status !== 'playing') raiseResult()
         return
       }
+
+      // shout cooldown + bump slowdown timers
+      if (shoutCooldown > 0) shoutCooldown = Math.max(0, shoutCooldown - dt)
+      if (playerBumpTimer > 0) playerBumpTimer = Math.max(0, playerBumpTimer - dt)
 
       const heldNow = grabHold !== null
       let liftWarning = false // set by the look-at check further down
@@ -742,7 +833,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       // walking: accelerate towards target speed, decelerate when releasing.
       // Carrying the laptop and bag slows the walk by BELONGINGS.carrySpeedFactor.
       const carryScale = carrying ? BELONGINGS.carrySpeedFactor : 1
-      const speedScale = (1 - crouchAmount * (1 - CROUCH.speedFactor)) * carryScale
+      const bumpScale = playerBumpTimer > 0 ? NPC.bump.playerSlowFactor : 1
+      const speedScale = (1 - crouchAmount * (1 - CROUCH.speedFactor)) * carryScale * bumpScale
       const targetSpeed = forwardInput * PLAYER.speed * speedScale
       const rate = Math.abs(targetSpeed) > Math.abs(player.speed) ? PLAYER.accel : PLAYER.decel
       player.speed += (targetSpeed - player.speed) * (1 - Math.exp(-rate * dt))
@@ -762,9 +854,23 @@ export default function Game({ map, onExit, onNextSeat }) {
         furnish.blocked,
         doors.closedMask,
         outsideOpt,
+        npcs.npcs, // NPC circles: the player cannot walk through people
       )
       player.x = moved.x
       player.z = moved.z
+
+      // player–NPC contact: both slow briefly (a small bump slowdown)
+      for (const npc of npcs.npcs) {
+        const bdx = npc.x - player.x
+        const bdz = npc.z - player.z
+        const touch = PLAYER.radius + NPC.radius + NPC.bump.slop
+        if (bdx * bdx + bdz * bdz <= touch * touch) {
+          if (npcs.bump(npc)) {
+            playerBumpTimer = NPC.bump.slowSeconds
+            runLog.bump()
+          }
+        }
+      }
 
       const cellX = Math.floor(player.x)
       const cellY = Math.floor(player.z)
@@ -836,6 +942,10 @@ export default function Game({ map, onExit, onNextSeat }) {
         smokeExposure = smoke.exposureAt(player.x, player.z, eyeHeight)
 
         round.update(dt, { smoke: smokeExposure, crouching: crouchAmount > 0.5, burned: onFire })
+
+        // coworker NPCs: logic at 10 Hz, movement interpolated every frame
+        updateNpcs(dt)
+        syncDoorLeaves() // doors opened by NPCs swing the same frame
       }
 
       // ---- exit → outside phase → assembly point / stay-out rule ----------
@@ -951,6 +1061,13 @@ export default function Game({ map, onExit, onNextSeat }) {
       // the last frame (the HUD status line keeps its ESCAPED / FAILED text)
       if (round.status !== 'playing') raiseResult()
 
+      // team status list refresh (~10 Hz, only writes the store when it changes)
+      teamTimer += dt
+      if (teamTimer >= 1 / HUD.updateHz) {
+        teamTimer = 0
+        syncTeam()
+      }
+
       // HUD reads these refs at its own 10 Hz pace — never through React state
       const hud = hudStateRef.current
       hud.round = round
@@ -970,6 +1087,9 @@ export default function Game({ map, onExit, onNextSeat }) {
       hud.liftWarning = false // updated below once the look-at check has run
       hud.grabReading = grabHold !== null
       hud.carrying = carrying
+      hud.npcs = npcs.npcs
+      hud.shoutSeq = shoutSeq
+      hud.shoutAt = shoutAt
 
       logTimer += dt
       if (logTimer >= ROUND.logInterval) {
@@ -1062,7 +1182,8 @@ export default function Game({ map, onExit, onNextSeat }) {
 
       // interaction prompt (only touch the store when the prompt changes).
       // E priority: if a door and the belongings are both in range, the nearer
-      // one wins the prompt.
+      // one wins the prompt. [Q] SHOUT shows when an unalerted NPC is in shout
+      // range and no door or belongings prompt is nearer.
       let promptKey = ''
       let prompt = null
       grabCandidate = false
@@ -1075,20 +1196,30 @@ export default function Game({ map, onExit, onNextSeat }) {
       const doorDist = looked
         ? Math.hypot(looked.x + 0.5 - player.x, looked.y + 0.5 - player.z)
         : Infinity
+      let ePrompt = null
+      let eDist = Infinity
       if (grabInRange && belDist <= doorDist) {
         grabCandidate = true
-        prompt = { key: 'E', label: BELONGINGS.strings.prompt }
-        promptKey = `${prompt.key}|${prompt.label}`
+        ePrompt = { key: 'E', label: BELONGINGS.strings.prompt }
+        eDist = belDist
       } else if (looked) {
         if (looked.state === 'closed') {
-          prompt = !looked.feltByPlayer
+          ePrompt = !looked.feltByPlayer
             ? { key: DOORS.keys.feel, label: DOORS.strings.feelDoor }
             : { key: DOORS.keys.open, label: DOORS.strings.openDoor }
         } else {
-          prompt = { key: DOORS.keys.open, label: DOORS.strings.closeDoor }
+          ePrompt = { key: DOORS.keys.open, label: DOORS.strings.closeDoor }
         }
-        promptKey = `${prompt.key}|${prompt.label}`
+        eDist = doorDist
       }
+      const shoutInfo =
+        round.status === 'playing' && !grabHold ? npcs.unalertedInRange(player.x, player.z) : null
+      if (shoutInfo && shoutInfo.nearest < eDist) {
+        prompt = { key: 'Q', label: NPC.strings.prompt }
+      } else {
+        prompt = ePrompt
+      }
+      if (prompt) promptKey = `${prompt.key}|${prompt.label}`
       if (promptKey !== lastPromptKey) {
         lastPromptKey = promptKey
         if (prompt) setInteraction(prompt)
@@ -1184,6 +1315,9 @@ export default function Game({ map, onExit, onNextSeat }) {
 
       // volumetric smoke: puffs (Medium/Low) or the density grid + lights (High)
       smokeVisuals.update(dt, t, camera, smoke, sim.burning, env.fixtures, fireLight)
+
+      // coworker poses (walk cycle / seated), bubbles (pooled sprites)
+      npcVisuals.update(dt, t, player)
     }
 
     const clock = new THREE.Clock()
@@ -1265,7 +1399,11 @@ export default function Game({ map, onExit, onNextSeat }) {
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
       fireVisuals.dispose()
       smokeVisuals.dispose()
+      npcVisuals.dispose()
       outside.dispose()
+      setTeam([])
+      window.__exitbNpcs = null
+      window.__exitbPlayer = null
       audioHook.set(0)
       post?.dispose()
       scene.traverse((obj) => {

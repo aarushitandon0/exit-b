@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-500.css'
 import '@fontsource/barlow-condensed/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
-import { BELONGINGS, DOORS, HUD, LIFT, OUTSIDE, ROUND } from './constants.js'
+import { BELONGINGS, DOORS, HUD, LIFT, NPC, OUTSIDE, ROUND } from './constants.js'
 import {
   buildStaticLayer,
   createFog,
@@ -12,7 +12,7 @@ import {
   updateFog,
 } from './minimap.js'
 import { drawCompass } from './compass.js'
-import { interactionStore, setTeam, teamStore } from './hudStore.js'
+import { interactionStore, teamStore } from './hudStore.js'
 
 const TAU = Math.PI * 2
 
@@ -87,29 +87,25 @@ function InteractionPrompt() {
 }
 
 /**
- * Bottom-right coworker roster. Empty until NPCs exist; in dev only, a small
- * toggle fills the store with three fake entries so the component can be seen.
+ * Bottom-right coworker roster, fed by the game loop through teamStore at
+ * ~10 Hz. In dev only, a small toggle swaps in three fake entries so the
+ * component can be seen without NPCs; the real roster stays in the store.
  */
 function TeamStatus() {
   const team = useSyncExternalStore(teamStore.subscribe, teamStore.get)
   const isDev = import.meta.env.DEV
   const [showFake, setShowFake] = useState(false)
+  const rows = isDev && showFake ? HUD.team.devFake : team
 
-  useEffect(() => {
-    if (!showFake) return undefined
-    setTeam(HUD.team.devFake)
-    return () => setTeam([])
-  }, [showFake])
-
-  if (team.length === 0 && !isDev) return null
+  if (rows.length === 0 && !isDev) return null
 
   return (
     <div className="team">
-      {team.length > 0 && (
+      {rows.length > 0 && (
         <div className="team-list notched">
           <div className="team-title">{HUD.team.title}</div>
           <ul className="team-rows">
-            {team.map((npc) => (
+            {rows.map((npc) => (
               <li className="team-row" key={npc.id}>
                 <span className="team-name">{npc.name}</span>
                 <span
@@ -309,6 +305,9 @@ export default function Hud({
   const liftWarnRef = useRef(null)
   const grabRef = useRef(null)
   const carryingRef = useRef(null)
+  const shoutTextRef = useRef(null)
+  const shoutRingRef = useRef(null)
+  const shoutSeqRef = useRef(0)
   const stanceRef = useRef(null)
   const compassWrapRef = useRef(null)
   const chipsRef = useRef(null)
@@ -493,6 +492,26 @@ export default function Hud({
         carry.style.visibility = text ? 'visible' : 'hidden'
       }
 
+      // shout (Q): expanding HUD ring + camera-free "FIRE!" text line ------
+      const shoutSeq = state.shoutSeq ?? 0
+      if (shoutSeq !== shoutSeqRef.current) {
+        shoutSeqRef.current = shoutSeq
+        const ring = shoutRingRef.current
+        if (ring) {
+          ring.classList.remove('is-on')
+          void ring.offsetWidth // restart the CSS animation
+          ring.classList.add('is-on')
+        }
+      }
+      const shoutText = shoutTextRef.current
+      if (shoutText) {
+        const show =
+          Boolean(state.shoutAt) && nowMs - state.shoutAt < NPC.shout.lineSeconds * 1000
+        const text = show ? NPC.strings.shout : ''
+        if (shoutText.textContent !== text) shoutText.textContent = text
+        shoutText.style.visibility = show ? 'visible' : 'hidden'
+      }
+
       // stance -----------------------------------------------------------
       stanceRef.current?.classList.toggle('is-crouched', Boolean(state.crouching))
 
@@ -587,6 +606,7 @@ export default function Hud({
     '--hud-lift-warning': LIFT.colors.warning,
     '--hud-grab': BELONGINGS.colors.grabbing,
     '--hud-carrying': BELONGINGS.colors.carrying,
+    '--hud-shout-ring': `${NPC.shout.ringSeconds}s`,
     '--hud-fire': HUD.colors.fire,
     '--hud-ink': HUD.colors.ink,
     '--hud-panel': HUD.colors.panel,
@@ -684,8 +704,18 @@ export default function Hud({
           style={{ visibility: 'hidden' }}
         />
 
+        <div
+          className="hud-shout"
+          ref={shoutTextRef}
+          aria-live="assertive"
+          aria-atomic="true"
+          style={{ visibility: 'hidden' }}
+        />
+
         <div className="hud-floor">{floorLabel}</div>
       </div>
+
+      <div className="shout-ring" ref={shoutRingRef} aria-hidden="true" />
 
       <div className="hud-compass" ref={compassWrapRef} aria-hidden="true">
         <canvas className="hud-compass-canvas" ref={compassCanvasRef} />

@@ -454,6 +454,27 @@ function drawPlayer(ctx, player, view, t) {
   ctx.stroke()
 }
 
+// Coworker NPCs: small steel-blue dots, drawn only for cells currently in view
+// (same fog-of-war rule as the player), never state colours. Only called on
+// the live tactical minimap (with fog); the posted wall map shows none.
+function drawNpcs(ctx, npcs, view, fog, map) {
+  const M = HUD.map
+  const { cell } = view
+  const r = Math.max(1.5, cell * M.npcDotRadius)
+  ctx.fillStyle = M.npcColor
+  for (const npc of npcs) {
+    const cx = Math.floor(npc.x)
+    const cy = Math.floor(npc.z)
+    if (cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) continue
+    if (!fog.visible[cy * map.width + cx]) continue
+    const px = vx(view, npc.x)
+    const py = vy(view, npc.z)
+    ctx.beginPath()
+    ctx.arc(px, py, r, 0, TAU)
+    ctx.fill()
+  }
+}
+
 function drawAssembly(ctx, assembly, view, t) {
   const { cell } = view
   const cx = vx(view, assembly.worldX)
@@ -543,6 +564,9 @@ export function drawMinimap(ctx, staticLayer, map, state, t, fog = null) {
     if (state.fire) drawFire(ctx, state.fire, view, t)
     drawFog(ctx, fog, map, view)
   }
+
+  // coworker dots: live minimap only, in-view cells only (fog of war)
+  if (fog && state.npcs) drawNpcs(ctx, state.npcs, view, fog, map)
 
   // exits stay visible even through fog, like the posted wall map
   drawExits(ctx, map, state.usualExit?.id ?? null, view)

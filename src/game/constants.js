@@ -635,6 +635,177 @@ export const BELONGINGS = {
 }
 
 /**
+ * NPC — coworker NPCs (mechanics 4, part 1): crowd-followers, the doubter,
+ * the SHOUT key (Q), speech bubbles, team status and minimap dots. NPCs are
+ * created at runtime from any map; nothing about them is stored in map JSON.
+ *
+ * Quick answers:
+ *   NPC count ................... NPC.count (base 4, max 6, +1 per roomsPerExtra rooms)
+ *   Followers per map ........... NPC.followers (small 1, large 2 at largeAtCount NPCs)
+ *   Reaction delays ............. NPC.reaction.base + rng() * NPC.reaction.spread
+ *   Shout radius / cooldown ..... NPC.shout.radius, NPC.shout.cooldownSeconds
+ *   Wall dampening on shout ..... NPC.shout.wallDampen (each wall ×(1 + dampen) distance)
+ *   Bump slowdown ............... NPC.bump.slowSeconds, playerSlowFactor, npcSlowFactor
+ *   Follower / doubter timeouts . NPC.follower.timeoutSeconds, NPC.doubter.timeoutSeconds
+ *   Speech lines ................ NPC.strings (doubt, alert, habit[], evacuate[], shout, prompt)
+ *   Exposure → NOT RESPONDING ... NPC.smoke.exposureThreshold, downSeconds, slowFactor
+ */
+export const NPC = {
+  seed: 20261216, // mixed with the map so placement, names, colours and delays are deterministic
+
+  count: {
+    base: 4, // NPCs on small maps
+    max: 6, // hard cap on large maps
+    roomsPerExtra: 3, // +1 NPC for every this many rooms above `base`
+  },
+
+  followers: {
+    small: 1, // crowd-followers on small maps
+    large: 2, // crowd-followers on large maps
+    largeAtCount: 5, // maps with at least this many NPCs get the large follower count
+  },
+
+  radius: 0.3, // collision circle (cells/metres) — the player cannot walk through an NPC
+  speed: 1.65, // cells/s walking speed only (no running anywhere)
+
+  logicDt: 0.1, // seconds between NPC logic ticks (10 Hz); movement is interpolated every frame
+
+  reaction: {
+    base: 0.8, // seconds: delay = base + seeded rng() * spread
+    spread: 2.0, // seeded spread so people start moving at different times after the alarm
+  },
+
+  path: {
+    replanSeconds: 1.0, // re-plan about once per second (or when the fire map changes)
+    smokeAvoidThreshold: 0.25, // avoid cells with smoke above this when an alternative exists
+    waypointRadius: 0.16, // cells: close enough to a waypoint to advance to the next
+    millRadius: 0.38, // cells: wander radius while milling near a blockage
+    millHz: 0.45, // pacing loops per second while milling
+    millSpeedFactor: 0.55, // walking speed multiplier while milling
+    separationRadius: 0.62, // cells: NPCs push apart inside this distance
+    separationStrength: 1.4, // cells/s of push-apart steering
+  },
+
+  smoke: {
+    exposureThreshold: 0.3, // exposureAt (standing eye height) above this counts as "in smoke"
+    slowFactor: 0.6, // walking speed multiplier while in smoke
+    downSeconds: 6.0, // continuous seconds in high smoke before NOT RESPONDING (sits down)
+    recoverRate: 1.0, // exposure timer drains at this rate (× dt) in clean air
+    coughMinGap: 1.2, // seconds between coughs while in smoke
+    coughMaxGap: 2.6,
+    coughSeconds: 0.35, // length of one cough bob
+  },
+
+  follower: {
+    timeoutSeconds: 20, // long timeout: milling followers redirect to another exit after this
+    retrySeconds: 0.5, // how often a milling follower retries the blocked route
+  },
+
+  doubter: {
+    timeoutSeconds: 30, // long delay: the doubter finally evacuates at this round time
+    maxDistanceFromSeat: 6, // cells: desk-like spot within about this distance of the seat
+    minDistanceFromSeat: 1.2, // cells: never spawn on top of the player
+  },
+
+  shout: {
+    radius: 6, // cells: base shout radius
+    cooldownSeconds: 3, // seconds before Q can shout again
+    wallDampen: 0.5, // each wall crossed multiplies effective distance by (1 + 0.5) = 1.5
+    lineSeconds: 1.2, // seconds the "FIRE!" HUD line stays visible
+    ringSeconds: 0.6, // HUD ring expansion animation duration
+  },
+
+  bump: {
+    slowSeconds: 0.5, // seconds both the player and the NPC slow down after touching
+    playerSlowFactor: 0.55, // player walk speed multiplier while bumped
+    npcSlowFactor: 0.55, // NPC walk speed multiplier while bumped
+    cooldownSeconds: 1.2, // seconds before the same contact can bump again
+    slop: 0.03, // cells of extra touch tolerance beyond the two radii
+  },
+
+  assembly: {
+    standRadius: 1.25, // cells from the assembly point centre where an NPC becomes SAFE
+  },
+
+  bubble: {
+    maxAlive: 6, // pooled speech-bubble sprites (one per NPC at most)
+    maxDistance: 8, // cells: only shown when the NPC is within this distance of the player
+    fadeSeconds: 0.25, // fade in / out time
+    doubtSeconds: 3.2, // how long "Probably just a drill..." stays up
+    doubtGap: 1.6, // pause before the doubter repeats the line
+    habitSeconds: 2.6, // how long a habit line stays up while milling
+    habitGap: 0.7, // pause before the next habit line
+    alertSeconds: 1.6, // "Fire?!" line
+    evacSeconds: 2.2, // evacuation line
+    standingHeight: 2.06, // metres above the floor for the bubble centre
+    seatedHeight: 1.76,
+    downHeight: 1.52,
+    canvasWidth: 512,
+    canvasHeight: 96,
+    spriteHeight: 0.42, // metres, world height of the bubble sprite
+    fontSize: 30, // px in the 512×96 canvas
+  },
+
+  // Fixed name pool — the first `count` shuffled names are used, deterministic per map.
+  names: [
+    'R. IYER',
+    'M. OKAFOR',
+    'S. LINDQVIST',
+    'A. MEHRA',
+    'J. TAN',
+    'K. ABARA',
+    'P. NOVAK',
+    'D. CASTRO',
+  ],
+
+  // Flat muted shirt colours (one per NPC, all different).
+  shirts: [0x4f6d8a, 0x7a5a4a, 0x56705a, 0x6f5f7a, 0x8a7650, 0x4a6a6a, 0x8a5a5a, 0x5c6470],
+
+  look: {
+    torsoRadius: 0.16, // metres, capsule radius
+    torsoLength: 0.36, // metres, capsule cylinder part (total height = length + 2r = 0.68)
+    headRadius: 0.13, // metres
+    legRadius: 0.062,
+    legLength: 0.78, // metres, hip to foot
+    armRadius: 0.048,
+    armLength: 0.56,
+    hipHeight: 0.84, // standing hip height (leg length + clearance)
+    sitHipHeight: 0.5, // seated / collapsed hip height
+    shoulderSpread: 0.215, // metres, arm offset from centre
+    legSpread: 0.085, // metres, leg offset from centre
+    legSwing: 0.55, // radians, walk-cycle leg swing
+    armSwing: 0.38, // radians, walk-cycle arm swing
+    walkPhaseRate: 5.2, // radians of walk cycle per metre walked
+    bobHeight: 0.035, // metres of body bob per step
+    slump: 0.55, // radians forward lean when NOT RESPONDING
+    sitLean: 0.06, // radians forward lean while seated at a desk
+    coughShake: 0.025, // metres of head jitter while coughing
+    skin: 0x9c7a63, // muted skin tone
+    trousers: 0x23272e, // dark trousers / shoes
+    roughness: 0.9,
+    metalness: 0,
+    emissiveIntensity: 0.05, // tiny lift so figures read in dark rooms
+    bubbleBg: 'rgba(8, 12, 18, 0.88)',
+    bubbleBorder: '#8FB3C7',
+    bubbleText: '#EAF3F8',
+    bubbleFont: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
+  },
+
+  strings: {
+    prompt: 'SHOUT "FIRE!"', // interaction prompt while an unalerted NPC is in range
+    shout: 'FIRE!', // HUD line + shout ring text when Q is pressed
+    doubt: 'Probably just a drill...', // the doubter, still WORKING
+    alert: 'Fire?!', // reaction when shouted at (ALERTED)
+    habit: [
+      "This way, it's closest!",
+      'Everyone uses this exit!',
+      'I always go out this way.',
+    ],
+    evacuate: ['Okay, okay, moving!', 'Use the other exit!', "Let's go!"],
+  },
+}
+
+/**
  * In-game HUD, tactical minimap, pause panel and low-breath vignette.
  * Colours are CSS strings because this layer is DOM, not Three.js. Sizes are
  * CSS pixels; `cells` means grid cells. The sims never read this block — it
@@ -749,6 +920,7 @@ export const HUD = {
     { keys: ['C'], label: 'CROUCH', enabled: true },
     { keys: ['F'], label: 'FEEL DOOR', enabled: true },
     { keys: ['E'], label: 'OPEN / CLOSE', enabled: true },
+    { keys: ['Q'], label: 'SHOUT', enabled: true },
     { keys: ['TAB'], label: 'MAP', enabled: true },
     { keys: ['ESC'], label: 'PAUSE', enabled: true },
   ],
@@ -768,12 +940,18 @@ export const HUD = {
   team: {
     title: 'TEAM',
     states: {
+      working: 'WORKING',
+      alerted: 'ALERTED',
       evacuating: 'EVACUATING',
+      safe: 'SAFE',
       help: 'NEEDS HELP',
       silent: 'NOT RESPONDING',
     },
     colors: {
+      working: '#FFB020',
+      alerted: '#FFB020',
       evacuating: '#3DFF8F',
+      safe: '#3DFF8F',
       help: '#FFB020',
       silent: '#FF3B3B',
     },
@@ -863,6 +1041,8 @@ export const HUD = {
     ringPulse: 0.3, // cells of breathing
     ringHz: 0.9, // ring pulses per second
     ringAlpha: 0.5,
+    npcColor: '#8FB3C7', // steel-blue NPC dots (in view only, never state colours)
+    npcDotRadius: 0.3, // cells, NPC dot radius on the minimap
 
     // large Tab overlay (the posted wall map)
     overlay: {
