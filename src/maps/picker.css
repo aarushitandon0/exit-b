@@ -1,0 +1,166 @@
+/* Sample-building chooser modal. Layout only — colours/sizes/strings come from
+   EDITOR and MAPREAD in constants.js (mapped to --pk-* variables inline). */
+
+.pk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--pk-bg);
+  backdrop-filter: blur(3px);
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--pk-steel);
+  -webkit-font-smoothing: antialiased;
+}
+
+.pk-panel {
+  position: relative;
+  width: min(620px, 100%);
+  padding: 24px 22px 22px;
+  border: 1px solid var(--pk-border);
+  border-radius: var(--pk-radius);
+  background: var(--pk-panel);
+}
+
+.pk-corner {
+  position: absolute;
+  width: var(--pk-bracket);
+  height: var(--pk-bracket);
+  border: 0 solid var(--pk-steel);
+  pointer-events: none;
+}
+.pk-corner--tl {
+  top: var(--pk-bracket-inset);
+  left: var(--pk-bracket-inset);
+  border-top-width: 1.5px;
+  border-left-width: 1.5px;
+}
+.pk-corner--tr {
+  top: var(--pk-bracket-inset);
+  right: var(--pk-bracket-inset);
+  border-top-width: 1.5px;
+  border-right-width: 1.5px;
+}
+.pk-corner--bl {
+  bottom: var(--pk-bracket-inset);
+  left: var(--pk-bracket-inset);
+  border-bottom-width: 1.5px;
+  border-left-width: 1.5px;
+}
+.pk-corner--br {
+  bottom: var(--pk-bracket-inset);
+  right: var(--pk-bracket-inset);
+  border-bottom-width: 1.5px;
+  border-right-width: 1.5px;
+}
+
+.pk-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.pk-kicker {
+  margin: 0 0 6px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  color: var(--pk-green);
+}
+.pk-sub {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--pk-steel-dim);
+}
+.pk-close {
+  appearance: none;
+  padding: 7px 10px;
+  border: 1px solid var(--pk-steel-faint);
+  border-color: var(--pk-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pk-steel);
+  font-family: inherit;
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pk-close:hover {
+  border-color: var(--pk-steel);
+  color: #fff;
+}
+.pk-close:focus-visible {
+  outline: 1px solid var(--pk-green);
+  outline-offset: 3px;
+}
+
+.pk-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pk-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 10px 12px;
+  border: 1px solid var(--pk-border);
+  border-radius: 6px;
+  background: rgba(143, 179, 199, 0.03);
+  color: var(--pk-steel);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.pk-card:hover {
+  border-color: var(--pk-green);
+  background: rgba(61, 255, 143, 0.06);
+}
+.pk-card:focus-visible {
+  outline: 1px solid var(--pk-green);
+  outline-offset: 3px;
+}
+.pk-thumb {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 3px;
+}
+.pk-card-name {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--pk-steel);
+}
+.pk-card-type {
+  font-size: 9px;
+  letter-spacing: 0.2em;
+  color: var(--pk-green);
+}
+
+@media (max-width: 560px) {
+  .pk-cards {
+    grid-template-columns: 1fr;
+  }
+  .pk-card {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    text-align: left;
+    gap: 10px 14px;
+  }
+  .pk-card-name,
+  .pk-card-type {
+    margin-top: 0;
+  }
+}

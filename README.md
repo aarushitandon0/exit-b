@@ -28,6 +28,8 @@ npm run preview   # serve the build
 | `A` / `←` | Turn left |
 | `D` / `→` | Turn right |
 | Click + drag | Look around (full 360° yaw, no pointer lock) |
+| `C` (hold) | Crouch — slower, lower camera, clearer air |
+| `R` | Restart the round (resets fire, smoke and timer) |
 
 Movement has a little acceleration and deceleration, plus a subtle head-bob.
 Walls block you and you slide along them; doors and exits are walkable for now.
@@ -42,8 +44,11 @@ Speed, turn rate, head-bob strength, lighting and palette all live in
 ```
 src/
   maps/office1.json    30x20 office map (see CLAUDE.md for the format)
-  game/constants.js    tunables: movement, lighting, colours
+  game/constants.js    tunables: movement, lighting, fire, smoke, crouch, round
   game/collision.js    circle-vs-grid collision with wall sliding
+  game/fire.js         pure fire sim: usual-exit BFS, ignition, spread
+  game/smoke.js        pure smoke sim: concentration per cell, front, thickening
+  game/round.js        pure round state: 60s timer, breath, status
   game/world.js        raises the 2D map into floor, ceiling, walls, exit signs
   game/Game.jsx        renderer, input, player loop
 ```
