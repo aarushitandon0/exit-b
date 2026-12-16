@@ -10,6 +10,8 @@ Exit B turns the evacuation plan on your wall into a drill you can walk through.
 - **Smoke:** a descending hot-layer model with per-cell concentration, flow through openings, and a head-height exposure function that makes crouching measurable. It is rendered as a raymarched volume with Henyey-Greenstein in-scattering.
 - **Photo to map:** a homography (perspective correction from four points), integral-image adaptive thresholding and grid rasterisation, with graph-based validation that every exit is reachable from every seat.
 - **Routing and scoring:** A* for coworker pathfinding and for the "best route" your run is scored against.
+- **Building analysis:** the floor as a graph — breadth-first safety distances from the exits, exit-removal analysis to find the exit the floor depends on most, dead ends, single-exit zones and the farthest point, drawn as a heat map.
+- **Exposure dose (ASET vs RSET):** a dose accumulated from head-height smoke exposure gives the time conditions stayed survivable (ASET), compared with the time you needed (RSET) to reach the assembly point.
 - **Procedural buildings:** a seeded room classifier and furnisher that re-checks reachability after every placement.
 
 ---
@@ -37,7 +39,7 @@ Exit B turns the evacuation plan on your wall into a drill you can walk through.
 
 ## 1. Abstract
 
-Real fire drills are expensive, rare and seldom taken seriously. They disrupt a whole building, need staff to run them, and almost always leave the usual exit open, so people never rehearse the hard case in which it is not. Exit B is a free, repeatable, 60-second alternative that runs in a web browser. A user traces the evacuation plan of their own building over a photograph; the game turns the traced grid into a lit, furnished, first-person 3D building, blocks the exit nearest the player's seat with a spreading fire, and simulates smoke as a descending hot layer so that crouching measurably improves visibility and breathing. Doors can be tested for heat, opened, and closed to slow the spread. Coworker characters react differently to the alarm. At the end, a debrief scores the run, replays the player's route against the best route, and marks each safety rule as done or missed with a one-line reason. The game is a simplified teaching tool, not a validated fire simulation.
+Real fire drills are expensive, rare and seldom taken seriously. They disrupt a whole building, need staff to run them, and almost always leave the usual exit open, so people never rehearse the hard case in which it is not. Exit B is a free, repeatable, 60-second alternative that runs in a web browser. A user traces the evacuation plan of their own building over a photograph; the game turns the traced grid into a lit, furnished, first-person 3D building, blocks the exit nearest the player's seat with a spreading fire, and simulates smoke as a descending hot layer so that crouching measurably improves visibility and breathing. Doors can be tested for heat, opened, and closed to slow the spread. Coworker characters react differently to the alarm. At the end, a debrief scores the run, replays the player's route against the best route, compares the time the player needed with the time conditions stayed survivable, reports which exit the floor depends on most, and marks each safety rule as done or missed with a one-line reason. The game is a simplified teaching tool, not a validated fire simulation.
 
 ## 2. Motivation and problem statement
 
@@ -65,6 +67,8 @@ Fire departments already recommend making drills realistic by having a monitor c
 
 A round lasts 60 seconds. The fire starts near the exit closest to your seat and spreads; smoke thickens; your breath bar drains in smoke. Reach the **assembly point outside** before the timer or your breath runs out, and stay out.
 
+By default the drill blocks the exit nearest your seat (the **usual** exit). The briefing and the pause panel also have a **BLOCK THE MOST CRITICAL EXIT** toggle: it blocks the exit the floor depends on most instead (found by the building analysis in section 6.11), and the briefing says which exit that is. The choice is remembered in local storage.
+
 ### Controls
 
 | Action | Key |
@@ -87,7 +91,7 @@ The in-game **How to play** card (press `?` while paused) is the authoritative l
 
 | Rule from drill guidance | Mechanic in Exit B |
 |---|---|
-| Know two ways out | The usual exit is always blocked; the briefing shows which seat you start from |
+| Know two ways out | The usual exit is always blocked (or the floor's most critical exit, via the briefing / pause toggle); the briefing shows which seat you start from and, in critical mode, which exit is blocked |
 | Smoke and toxic gases rise; stay low | Crouch lowers your head under the smoke layer: clearer view, slower breath drain, slower walking |
 | Test doors with the back of your hand | **F** takes about 0.8 s and reports COOL, WARM or HOT |
 | If a door is hot, use another route | Opening a hot door bursts smoke into your side and costs breath |
@@ -111,7 +115,7 @@ The in-game **How to play** card (press `?` while paused) is the authoritative l
                                           │
         fire sim ─ smoke layer ─ doors ─ NPCs ─ round timer ─ run recorder
                                           │
-                       HUD + minimap + sound ─► result ─► debrief (score, replay)
+                       HUD + minimap + sound ─► result ─► debrief (score, replay, ASET, building report)
 ```
 
 Everything runs in the browser. The only optional network call (a vision-model map reader) is **off by default**, so the shipped game needs no API key and no server. See [section 9](#9-limitations-and-threats-to-validity).
@@ -138,6 +142,7 @@ flowchart TB
       ROUTE["bestRoute.js (A*)"]
       RND["round.js"]
       LOG["runLog.js"]
+      AN["buildingAnalysis.js · exposure.js"]
       DEB["debrief.js"]
       K["constants.js (all tunables)"]
     end
@@ -149,7 +154,7 @@ flowchart TB
     end
     subgraph UI["DOM HUD, overlays and audio"]
       HUD["Hud.jsx · minimap.js · compass.js · hudStore.js"]
-      OVER["EndScreens.jsx · RollCall.jsx · Debrief.jsx · debriefDraw.js · HowToPlay.jsx"]
+      OVER["EndScreens.jsx · RollCall.jsx · Debrief.jsx · debriefDraw.js · heatmapDraw.js · HeatMap.jsx · HowToPlay.jsx"]
       AUDIO["audio.js (synthesised Web Audio)"]
     end
   end
@@ -178,10 +183,11 @@ flowchart TB
 | Photo → map | `maps/MapReader.jsx`, `StraightenView.jsx`, `MapEditor.jsx`, `EditorCanvas.jsx`, `homography.js`, `traceAssist.js`, `editorOps.js`, `photoToMap.js`, `examples.js`, `SamplePicker.jsx`, `seats.js` | Upload/downscale/EXIF, 4-corner perspective warp, optional adaptive-threshold assist, hand tracing, validation, undo/redo, import/export, sample picker |
 | World building | `world.js`, `textures.js`, `furnish.js`, `outsideVisuals.js`, `refugeVisuals.js` | Grid → 3D walls/doors/windows/ceiling, procedural + CC0 textures, seeded furniture, outdoor margin, assembly point, refuge sign/decal |
 | Simulation | `fire.js`, `smoke.js`, `doors.js`, `round.js`, `collision.js`, `outside.js`, `liftBelongings.js`, `npc.js`, `bestRoute.js` | Fire cellular spread, hot-layer smoke, door state/heat, 60 s round + breath, circle-vs-grid collision, outdoor rules, lift trap, belongings, coworkers/helper/warden/refuge/roll call, A* best route |
+| Analysis | `buildingAnalysis.js`, `exposure.js` | Building graph analysis (safety distances, critical exit, dead ends, single-exit zones, farthest point, findings), exposure dose accumulator + ASET/RSET margin |
 | Visual effects | `fireVisuals.js`, `smokeVisuals.js`, `npcVisuals.js`, `postfx.js`, `audio.js` | Instanced flames/puffs/capsules, raymarched volume, post-processing, synthesised sound graph |
-| Records & scoring | `runLog.js`, `debrief.js`, `debriefDraw.js`, `Debrief.jsx` | Allocation-free run recorder, score + checklist, blueprint replay canvas, share card |
-| HUD & overlays | `Hud.jsx`, `minimap.js`, `compass.js`, `hudStore.js`, `EndScreens.jsx`, `RollCall.jsx`, `HowToPlay.jsx`, `ErrorBoundary.jsx` | Timer/breath/status/team/key chips/prompt/minimap/compass, briefing, roll call, result, debrief, help, error boundary |
-| Tunables | `constants.js` | Every gameplay, look, sound, layout and copy value in commented blocks (`PLAYER`, `FIRE`, `SMOKE_VIS`, `DOORS`, `OUTSIDE`, `LIFT`, `BELONGINGS`, `NPC`, `REFUGE`, `HUD`, `RESULT`, `LOOK`, `DEBRIEF`, `SOUND`, `HOWTO`, `ABOUT`, `PERF`, `EDITOR`, `MAPREAD`, `TRACE`, `GRID`) |
+| Records & scoring | `runLog.js`, `debrief.js`, `debriefDraw.js`, `heatmapDraw.js`, `HeatMap.jsx`, `Debrief.jsx` | Allocation-free run recorder (incl. dose timeline), score + checklist + ASET/RSET + building report, blueprint replay canvas, safety-distance heat map, share card |
+| HUD & overlays | `Hud.jsx`, `minimap.js`, `compass.js`, `hudStore.js`, `EndScreens.jsx`, `RollCall.jsx`, `HowToPlay.jsx`, `ErrorBoundary.jsx` | Timer/breath/status/team/key chips/prompt/minimap/compass, briefing (incl. block-mode toggle), roll call, result, debrief, help, error boundary |
+| Tunables | `constants.js` | Every gameplay, look, sound, layout and copy value in commented blocks (`PLAYER`, `FIRE`, `SMOKE_VIS`, `DOORS`, `OUTSIDE`, `LIFT`, `BELONGINGS`, `NPC`, `REFUGE`, `HUD`, `RESULT`, `LOOK`, `DEBRIEF`, `ANALYSIS`, `SOUND`, `HOWTO`, `ABOUT`, `PERF`, `EDITOR`, `MAPREAD`, `TRACE`, `GRID`) |
 
 ### 5.3 Data flow: from a photo on the wall to a scored drill
 
@@ -198,8 +204,12 @@ flowchart LR
   W3D --> LOOP["Frame loop (Game.jsx)"]
   SIM --> LOOP
   LOOP --> HUD["HUD · minimap · compass · audio"]
-  SIM --> RL["runLog (0.25 s samples + events)"]
-  RL --> DB["Debrief: score, checklist, replay, share card"]
+  SIM --> RL["runLog (0.25 s samples + dose + events)"]
+  RL --> DB["Debrief: score, checklist, ASET vs RSET, replay, share card"]
+  MJ --> BA["buildingAnalysis.js\n(safety distance · critical exit · findings)"]
+  BA --> DB
+  BA --> HUD
+  BA --> ED["Editor REPORT tab + sample picker REPORT preview"]
 ```
 
 ### 5.4 Runtime state ownership
@@ -211,7 +221,9 @@ flowchart LR
 | HUD text, bars, minimap | `hudStateRef` (mutable ref) + DOM/canvas | written every frame, read at 10 Hz by `Hud.jsx` | `Hud.jsx`, `minimap.js`, `compass.js` |
 | Interaction prompt / team list | `hudStore.js` external stores | only on change / 10 Hz | `InteractionPrompt`, `TeamStatus` |
 | Overlays (briefing, roll call, result, debrief) | React state in `Game.jsx` | rare transitions only | overlay components |
-| Preferences (mute, quality, map mode, how-to-seen) | `localStorage` with try/catch | on change | `audio.js`, `Game.jsx`, `Hud.jsx` |
+| Preferences (mute, quality, map mode, how-to-seen, block mode) | `localStorage` with try/catch | on change | `audio.js`, `Game.jsx`, `App.jsx`, `Hud.jsx` |
+| Exposure dose | `exposure.js` dose tracker created in `Game.jsx` effect | every playing frame | `runLog.js` (sampled at 0.25 s) → `debrief.js` |
+| Building analysis | `buildingAnalysis.js` (pure, no stored state) | once per Game mount; debounced after editor edits | `Game.jsx` (block mode), `debrief.js`, `MapEditor.jsx`, `SamplePicker.jsx` |
 | Run record | `runLog.js` preallocated typed arrays | 0.25 s samples + event writes | `debrief.js` on demand |
 
 ## 6. Methods and models
@@ -265,12 +277,14 @@ A deterministic function (seeded by the map) flood-fills rooms separated by door
 | Component | Points | Measured from |
 |---|---|---|
 | Escaped | 40 | Reached the assembly point |
-| Speed | 20 | Time left, minus a penalty for standing still after the alarm |
+| Speed | 20 | The margin between the time conditions stayed survivable (ASET) and the time you needed (RSET): full points at a margin of at least half of ASET, scaled down to 0 at margin 0 or less (section 6.11) |
 | Route | 15 | Best-route length divided by your route length (A*) |
 | Breath | 10 | Breath left at the end |
 | Safety behaviour | 15 | Share of applicable checklist items done |
 
-The checklist has about a dozen items (moved promptly, avoided smoke, crouched, felt doors, did not open a hot door, closed doors behind you, did not use the lift, did not grab belongings, warned others, went to the assembly point and stayed out, did not follow the crowd, helped and reported). Items that do not apply to a map (for example no lift) are excluded from the score. The debrief also renders a top-down replay of your path against the best path and a 1080 x 1350 shareable card.
+Seconds spent standing still after the alarm are still shown on the SPEED row as `STOOD STILL FOR X s`, as information only — since mechanics 5 the speed points come from the ASET/RSET margin, which already includes any time lost standing still.
+
+The checklist has about a dozen items (moved promptly, avoided smoke, crouched, felt doors, did not open a hot door, closed doors behind you, did not use the lift, did not grab belongings, warned others, went to the assembly point and stayed out, did not follow the crowd, helped and reported). Items that do not apply to a map (for example no lift) are excluded from the score. The debrief also shows a **TIME YOU NEEDED VS TIME YOU HAD** bar (RSET against ASET, with the margin and a plain sentence such as "You escaped 12 s before conditions became dangerous." or "Conditions became dangerous 8 s before you reached safety."), renders a top-down replay of your path against the best path, includes a **BUILDING REPORT** section (the building-analysis findings plus the safety-distance heat map), and a 1080 x 1350 shareable card. Everything analytical in the debrief is labelled "Simplified teaching model, not a validated simulation." and distances are shown in cells only.
 
 ### 6.8 Game loop and scheduling
 
@@ -282,7 +296,7 @@ sequenceDiagram
   participant RAF as requestAnimationFrame
   participant G as Game.update(dt)
   participant SIM as fire · smoke · doors · round · NPCs
-  participant LOG as runLog
+  participant LOG as runLog (incl. dose)
   participant UI as hudStateRef / stores
   participant R as Renderer (postfx / direct)
 
@@ -291,7 +305,8 @@ sequenceDiagram
   G->>G: moveWithCollision (walls · furniture · doors · outdoor · NPC circles)
   G->>G: bump check · grab hold fast-forward · lift trigger
   G->>SIM: fire.step(dt) · smoke.step(dt) · doors.update(dt) · round.update(dt) · npcs.update(dt)
-  G->>LOG: runLog.update(dt, x, z, stance, breath, exposure, fireDist, moving)
+  G->>G: dose += k · exposure · dt (exposure.js tracker)
+  G->>LOG: runLog.update(dt, x, z, stance, breath, exposure, fireDist, moving, dose)
   G->>UI: write hud state (10 Hz team sync, prompt on change)
   G->>G: camera · env · fire/smoke/NPC/outside/refuge visuals · audio.update
   G->>R: smoke depth prepass → post.render() or renderer.render()
@@ -317,7 +332,9 @@ frame():
 | Door heat re-check | about 1 s | far-side fire/smoke scan per door |
 | NPC logic | 10 Hz (`logicDt` 0.1 s) | movement interpolated every frame; ≤ 1 BFS re-plan per tick |
 | Round timer / breath | every frame | 60 s, breath drain 0.12/s in smoke (×0.5 crouched), recover 0.06/s |
-| Run recorder | 0.25 s samples | events written on occurrence, allocation-free |
+| Exposure dose | every playing frame | `dose += k · exposure · dt` from the same head-height exposure (also stepped during the belongings fast-forward); does not change breath or the round |
+| Run recorder | 0.25 s samples | position, stance, breath, exposure, dose, fire distance; events written on occurrence, allocation-free |
+| Building analysis | once per Game mount (and debounced after editor edits) | not in the frame loop; ~2.5 ms for a 60×40 grid with 5 exits in Node |
 | HUD DOM + minimap | 10 Hz (`setInterval`) | React does not re-render during play |
 | Audio | every frame | one AudioContext, persistent loops + pooled one-shots |
 | Performance overlay | 4 Hz | F3, off by default |
@@ -412,7 +429,39 @@ stateDiagram-v2
 | Best route | A* on building + outdoor margin cells, unit step cost, Manhattan heuristic to the assembly cell; blocked usual exit and furniture excluded | O(V log V) |
 | Refuge choice | Stairs: for each `S` cell, floor cluster at Chebyshev radius 1 (fallback 2); pick the cluster whose `S` cell maximises distance to the fire-start cells; otherwise floor cells at Manhattan radius 1 (fallback 2–3) from each non-blocked exit, farthest from fire; seat-room candidates filtered out if any other exists; reachability BFS from the helper start | O(cells) |
 | Roll call | Missing set `M = {p : state(p) ≠ SAFE}` (sheltered helper included); WHERE(p): `sheltered → refuge`, within 1.5 of refuge → `refuge`, within 3.5 of blocked exit → `blocked-exit`, inside building → `desk`, else `unknown`; `partial = (Σ selection-flag correctness + Σ correct WHERE for p∈M) / (|people| + |M|)`; `correct` iff selection set equals `M` and all WHEREs match | O(people) |
-| Score | `40·[won] + 20·(timeLeft/60 − stillPenalty) + 15·min(1, bestLen/actualLen) + 10·breath + 15·(done/applicable)` | O(1) |
+| Safety distance | Multi-source BFS from every exit over the 4-neighbour walkable graph (floor, door, lift, stairs, exits; furniture and walls blocked); `d(v) = min_e dist_e(v)`; the nearest exit is the first exit in map order on ties | O(E · cells) for all exits, O(cells) per BFS |
+| Exit removal | For each exit `e`: BFS from all exits except `e` (its cell becomes a wall); `load(e) = served(e) / reachable floor cells`; mean / max increase of `d` over reachable floor cells (∞ if any cell is cut off); `critical = argmax meanIncrease`, tie-break max increase, cells cut off, exit order | O(E · cells) |
+| Dead ends / zones | Dead-end chain: start at a floor cell of degree ≤ 1, follow degree-2 cells until a junction or an exit; reported if it never reaches an exit and the tip is more than 8 cells from the nearest exit. Single-exit zone: connected floor cells with the same nearest exit whose second-nearest exit is at least 6 cells farther; reported if ≥ 4 cells | O(cells) |
+| Exposure dose | `dose += k · E · dt` with `k = 0.05`; `ASET` = first sample time where `dose ≥ 0.3`, else the 60 s round limit; `failureTime` = first time `dose ≥ 1.0`; `RSET` = round elapsed time at the assembly point; `margin = ASET − RSET` | O(1) per frame, O(samples) on demand |
+| Speed score | `20 · clamp(margin / (0.5 · ASET), 0, 1)` on a win with positive margin, else 0 | O(1) |
+| Score | `40·[won] + speedScore + 15·min(1, bestLen/actualLen) + 10·breath + 15·(done/applicable)` | O(1) |
+
+### 6.11 Building analysis, exposure dose and block mode (mechanics 5)
+
+This layer adds the maths: what the floor's exits are worth as a graph, and how long conditions stay survivable compared with how long the player needed. It is a simplified teaching model, not a validated simulation, and every distance is in **cells** — no building-code numbers or real-world limits are used anywhere.
+
+**Building analysis (`src/game/buildingAnalysis.js`).** Walkable cells (floor, door, lift, stairs and exits; furniture and walls blocked) form a graph with 4-neighbour edges. A multi-source breadth-first search from all exits gives the **safety distance** of every cell: how many steps it takes to reach the nearest exit. Then each exit is removed in turn and the search repeated, which reports for every exit its **load** (share of floor cells whose nearest exit it is), the mean and maximum increase in safety distance, and how many cells are cut off from every exit. The **critical exit** is the one whose loss raises the mean safety distance most. The analysis also finds:
+
+- **dead-end corridors** — a chain of cells with one walkable neighbour that never reaches an exit and whose tip is more than 8 cells from the nearest exit;
+- **single-exit zones** — connected floor regions whose cells all share one nearest exit and where the second-nearest exit is at least 6 cells farther (at least 4 cells);
+- the **farthest point** and the **average safety distance**.
+
+It returns plain-language findings, for example: *"Exit A carries 53% of this floor. If it is blocked the average walk to safety grows by 59%."*, *"The farthest point is 27 cells from an exit."*, *"2 single-exit zones (301 cells in total) rely on Exit A alone."* The function is deterministic, pure and fast (about 2.5 ms on a 60×40 grid with 5 exits in Node). On the bundled maps:
+
+| Map | Critical exit | Load | Mean walk growth if blocked | Farthest point | Dead ends | Single-exit zones |
+|---|---|---:|---:|---:|---:|---:|
+| office1 | A | 53% | +59% | 27 cells | 7 | 2 (301 cells) |
+| school1 | B | 49% | +56% | 30 cells | 5 | 3 (399 cells) |
+| hostel1 | B | 50% | +59% | 28 cells | 0 | 2 (433 cells) |
+| example1 (`1.map.json`) | F | 24% | +21% | 37 cells | 27 | 7 (856 cells) |
+| example2 (`2.map.json`) | A | 46% | +62% | 32 cells | 21 | 1 (248 cells) |
+| example3 (`3.map.json`) | A | 27% | +29% | 27 cells | 13 | 5 (483 cells) |
+
+**Block mode.** The default drill blocks the **usual** exit (the one nearest the seat), as before. A **BLOCK THE MOST CRITICAL EXIT** toggle on the briefing and in the pause panel switches to **CRITICAL** mode, where the critical exit from the analysis is the blocked one instead — it replaces the usual exit everywhere (fire start, red X sign, assembly point, crowd-follower target, HUD status, debrief). The briefing then adds `EXIT A SERVES MOST OF THIS FLOOR.` and, on multi-seat maps, `IN CRITICAL MODE BOTH SEATS BLOCK THE SAME EXIT.` The choice is remembered in local storage (`exitb.blockMode`, wrapped in try/catch); changing it restarts the round with the new blocked exit.
+
+**Exposure dose, ASET and RSET (`src/game/exposure.js`).** The dose accumulates from the same head-height smoke exposure the breath bar already uses (`smoke.exposureAt`): `dose += k · exposure · dt` with `k = 0.05`. The breath bar and round logic are unchanged — the dose is an extra recorded quantity, sampled into the run recorder every 0.25 s (allocation-free) and also stepped during the belongings fast-forward. **ASET** (available safe egress time) is the first time the dose reaches the ASET threshold (0.3), or the 60 s round limit if it never does; a separate failure threshold (1.0) marks when conditions are treated as unsurvivable. **RSET** (required safe egress time) is the round elapsed time when the player reached the assembly point, so standing still after the alarm, grabbing belongings and helping the coworker are all included. **Margin = ASET − RSET.** The debrief shows this as the **TIME YOU NEEDED VS TIME YOU HAD** bar with the margin in seconds and a plain sentence ("You escaped 12 s before conditions became dangerous." / "Conditions became dangerous 8 s before you reached safety."), and the SPEED score (20 points) is the margin: full points at margin ≥ 0.5 × ASET, scaled down to 0 at margin 0 or less.
+
+**Heat map and editor REPORT tab (`src/game/heatmapDraw.js`, `HeatMap.jsx`).** The safety-distance heat map is drawn once offscreen as a blueprint-style canvas: cool steel near an exit to amber far away, the critical exit outlined red, the farthest point marked with a target ring, walls, doors, exits and the seat. It appears in the debrief's BUILDING REPORT section, in a **REPORT** tab next to the editor canvas (findings and heat map recompute on a 150 ms debounce after each edit, so a user tracing their plan immediately sees which exit carries most of their floor), and in a REPORT preview on each card of the sample picker. Each of these carries the note "Simplified teaching model, not a validated simulation."
 
 ## 7. Implementation
 
@@ -459,7 +508,7 @@ flowchart LR
 - **Decoupled rates.** Rendering is per frame; simulation logic is per frame or 10 Hz depending on the model; HUD text/minimap and audio/puff tints run at 10 Hz. Heavy work (debrief A*, canvas replay, share card) is built only when the player opens it.
 - **Bounded search.** NPC re-plans share a one-BFS-per-10-Hz-tick budget; the best route is computed on demand from a single source to one goal.
 - **Lazy loading.** `App.jsx` lazy-loads `Game`, `MapReader` and `About`; the landing page preloads the game chunk after the hero or on hover. `ErrorBoundary` and a WebGL check catch startup failures.
-- **Measured costs (development laptop, headless Chromium + SwiftShader where noted):** debrief build 4–21 ms; NPC logic 0.02–0.05 ms/frame average in Node; audio update ~0.1 ms/frame; minimap redraw ~1.5 ms.
+- **Measured costs (development laptop, headless Chromium + SwiftShader where noted):** debrief build 4–21 ms (now including the building analysis); building analysis 2.4–2.7 ms for a 60×40 grid with 5 exits in Node (12.3 ms on the first browser run of a 44×40 example, including JIT); NPC logic 0.02–0.05 ms/frame average in Node; audio update ~0.1 ms/frame; minimap redraw ~1.5 ms. The building analysis never runs in the frame loop — it runs once when a round's map is loaded and on a debounce in the editor — and the exposure dose adds one multiply-add per frame.
 
 ### 7.3 Audio graph (all synthesised)
 
@@ -488,7 +537,7 @@ Sound is silent on the landing page, during pause and during the roll call; the 
 
 ### 8.1 Automated tests
 
-Run `npm test`. At the time of writing the suite had **140 passing node tests** covering the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, the helper / area of refuge / floor-warden roll call, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
+Run `npm test`. At the time of writing the suite had **154 passing node tests** covering the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, the helper / area of refuge / floor-warden roll call, building graph analysis (safety distances, exit removal, critical exit, dead ends, single-exit zones, farthest point, determinism, timing), the exposure dose and ASET/RSET margins, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
 
 | Test file | Tests | Focus |
 |---|---:|---|
@@ -501,7 +550,8 @@ Run `npm test`. At the time of writing the suite had **140 passing node tests** 
 | `outside.test.mjs` | 13 | round phases, assembly placement, stay-out, outdoor sims |
 | `liftBelongings.test.mjs` | 10 | lift trigger, fast-forward, belongings placement, samples |
 | `npc.test.mjs` | 16 | placement, pathing, follower/doubter, shout, smoke, bump, runLog |
-| `debrief.test.mjs` | 12 | best route A*, scoring, checklist, replay timeline |
+| `debrief.test.mjs` | 12 | best route A*, scoring (margin-based speed score), checklist, replay timeline |
+| `analysis.test.mjs` | 14 | BFS safety distances, exit loads and removal (critical exit, cells cut off), dead ends, single-exit zones, farthest point, determinism, all 3 samples + 3 traced examples, 60×40 timing, dose + ASET/RSET timelines, margin speed score |
 | `audio.test.mjs` | 8 | audio helpers and `SOUND` sanity |
 | `about.test.mjs` | 3 | About copy and sources |
 | `perf.test.mjs` | 3 | performance tunables |
@@ -523,25 +573,40 @@ The helper / refuge / roll call flow (mechanics 4, part 2) was verified in headl
 
 In every run the roll call panel opened before the result screen, the result screen stayed hidden behind it, the warden's line matched the attempt, the recorder events (`helperStartedAt`, `helperGuidedSeconds`, `helperShelteredAt`, `rollCallSubmitted`, `rollCallCorrect`, `rollCallAttempts`) matched the final answer, and the debrief checklist contained 13 items. Zero console errors.
 
+The building analysis / ASET / block-mode layer (mechanics 5) was verified in headless Chromium (Playwright + SwiftShader, dev server, `runLog` exposed by in-flight request interception only) with 26 checks and zero console errors:
+
+| Check | Observed |
+|---|---|
+| Sample picker REPORT preview | Heat map canvas drawn (360×360), 5 findings ("Exit A carries 52% of this floor…"), BACK returns to the cards |
+| Briefing, USUAL mode | No critical line; BLOCK THE MOST CRITICAL EXIT toggle present |
+| Briefing, CRITICAL mode | `EXIT A SERVES MOST OF THIS FLOOR.`, `IN CRITICAL MODE BOTH SEATS BLOCK THE SAME EXIT.`, toggle on, `exitb.blockMode = critical` in local storage, HUD `EXIT A BLOCKED` |
+| Pause panel | BLOCKED EXIT toggle present; switching back to USUAL restores `EXIT B BLOCKED` and persists the choice |
+| Good win debrief (office1) | RSET 0.7 s, ASET 60 s, margin +59.3 s, "You escaped 59.3 s before conditions became dangerous.", SPEED 20.0 / 20, heat map drawn (steel and amber cells), 5 findings |
+| Late win debrief (seat 2, dose inflated in the recorded timeline) | RSET 0.8 s, ASET 0.3 s, margin −0.5 s, "Conditions became dangerous 0.5 s before you reached safety.", SPEED 0.0 / 20 |
+| Editor REPORT tab (pre-traced example 1) | Heat map 560×560, 5 findings, `ANALYSED IN 12.3 ms`; after drawing a room in TRACE the report updated (mean-walk growth 20% → 24%) |
+
 ### 8.3 Measurements
 
 | Item | Result |
 |---|---|
-| Debrief build (A* and scoring) | about 4 to 21 ms |
+| Debrief build (A*, scoring, checklist, building analysis) | about 4 to 21 ms |
+| Building analysis (Node) | 2.4 to 2.7 ms for a 60×40 grid with 5 exits; 12.3 ms for the first browser run on a 44×40 example with 7 exits (incl. JIT) |
+| Exposure dose (per frame) | one multiply-add (`dose += k · exposure · dt`), allocation-free |
 | NPC logic (5 to 6 NPCs + helper, Node, 30 s at 60 fps) | avg 0.017 to 0.051 ms/frame; p99 0.26 to 0.92 ms; rare single-frame spikes up to 6.1 ms (idle helper) / 2.4 ms (guided helper) |
 | Draw calls at Low under SwiftShader at spawn | office1 55, school1 55, hostel1 54, example1 67, example2 46 (+2 NPC prop/wheelchair meshes, up to +3 refuge meshes when in view) |
 | Audio update | about 0.1 ms per frame |
 | Landing page JavaScript | about 306 kB transferred; game chunk loaded separately |
-| Bundle after polish split | landing index 1,071 kB (gzip 310 kB); Game chunk 582 kB (gzip 247 kB); MapReader 75 kB; About 3.7 kB |
+| Bundle after mechanics 5 | landing index 1,084 kB (gzip 315 kB); Game chunk 588 kB (gzip 249 kB); MapReader 77 kB; About 3.7 kB |
 | Frame rate on a real GPU | `<FILL IN from the F3 overlay: laptop model, quality preset, fps>` |
 
 ### 8.4 What was not verified
 
-Frame rate on real graphics hardware at the highest quality preset (development used software rendering), audio by ear, touch input, and browsers other than Chromium. These are tracked in section 9. For mechanics 4 part 2, the in-browser helper walk to the refuge was shortened by placing the helper one cell from the refuge (full follow-path behaviour is covered by the node tests), the in-browser runs froze fire and smoke for determinism, and the refuge sign/decal were checked for rendering without console errors rather than reviewed by eye.
+Frame rate on real graphics hardware at the highest quality preset (development used software rendering), audio by ear, touch input, and browsers other than Chromium. These are tracked in section 9. For mechanics 4 part 2, the in-browser helper walk to the refuge was shortened by placing the helper one cell from the refuge (full follow-path behaviour is covered by the node tests), the in-browser runs froze fire and smoke for determinism, and the refuge sign/decal were checked for rendering without console errors rather than reviewed by eye. For mechanics 5, the negative-margin debrief was produced by inflating the recorded dose timeline in the browser test (a real negative margin needs a long exposure to smoke, which is slow under software rendering; the dose/ASET/RSET arithmetic is covered by the node tests), the real-GPU frame time was not measured (the analysis does not run in the frame loop), and touch input on the new tabs/preview was not exercised.
 
 ## 9. Limitations and threats to validity
 
 - **Not a validated fire model.** The fire, smoke and exposure models are teaching simplifications. Numbers such as spread rates, layer descent and the breath drain are tuned for play, not derived from engineering data. Do not use Exit B to assess a building's safety.
+- **The building analysis and ASET/RSET are teaching models too.** The graph analysis treats the floor as a 4-neighbour grid with unit-cost steps (no travel speeds, congestion or stair widths), dead ends are found by a simple degree heuristic, and the exposure dose is a single constant `k` times head-height smoke exposure — not an engineering calculation. No building-code distance limits or real-world numbers are used; distances are in cells only. The debrief, the editor REPORT tab and the sample picker preview all label this "Simplified teaching model, not a validated simulation."
 - **Tracing is manual by default.** Automatic extraction was evaluated on three real illustrated plans and was not reliable enough to ship as the main path. The optional live vision-model reader is kept in the repository behind a switch (`MAPREAD.liveAI`, off) and the project does not depend on any API key.
 - **Geometry is approximate.** Rooms are axis-aligned rectangles at the grid scale of the photo; diagonal walls are approximated. Furniture is invented: only walls, doors, exits and the seat come from the plan.
 - **One floor per map.** Stairs and lifts are present as cells but there are no multi-floor drills.
@@ -575,7 +640,23 @@ Optional (off by default): the live vision-model map reader reads `FIREWORKS_API
 
 ### Tuning
 
-All gameplay and look values live in commented blocks in `src/game/constants.js` (for example `SMOKE_VIS`, `DOORS`, `NPC`, `REFUGE`, `OUTSIDE`, `DEBRIEF`, `SOUND`, `PERF`, `EDITOR`). The sample buildings are in `src/maps/` and the pre-traced real plans are in `public/examples/`.
+All gameplay and look values live in commented blocks in `src/game/constants.js` (for example `SMOKE_VIS`, `DOORS`, `NPC`, `REFUGE`, `OUTSIDE`, `DEBRIEF`, `ANALYSIS`, `SOUND`, `PERF`, `EDITOR`). The sample buildings are in `src/maps/` and the pre-traced real plans are in `public/examples/`.
+
+Quick answers for the building analysis, ASET/RSET and block mode (mechanics 5):
+
+| What to change | Constant |
+|---|---|
+| Dose rate `k` in `dose += k · exposure · dt` | `ANALYSIS.dose.k` (default 0.05) |
+| ASET threshold (dose units) | `ANALYSIS.dose.asetThreshold` (default 0.3) |
+| Failure threshold (dose units) | `ANALYSIS.dose.failureThreshold` (default 1.0) |
+| Speed-score margin share (full points at margin ≥ share × ASET) | `ANALYSIS.score.marginShare` (default 0.5) |
+| Dead-end threshold (cells from the nearest exit) and chain cap | `ANALYSIS.findings.deadEnd.minDistanceToExit` (8), `maxChainCells` (80) |
+| Single-exit zone threshold (gap to the second exit, minimum cells) | `ANALYSIS.findings.singleExitZone.minGapCells` (6), `minCells` (4) |
+| Block mode storage key, labels, briefing lines | `ANALYSIS.blockMode` (`storageKey` `exitb.blockMode`, `modes`, `toggleLabel`, `criticalLine`, `sameSeatNote`) |
+| Exposure bar and margin sentences | `ANALYSIS.exposure` (`marginPositive`, `marginNegative`, `marginZero`, `noRset`, `failureNote`, `title`, …) |
+| Heat map colours, size and legend labels | `ANALYSIS.heat` (near / mid / far / critical / farthest colours, `width`, `pad`) and `ANALYSIS.strings` |
+| Editor REPORT recompute debounce | `ANALYSIS.editor.debounceMs` (150 ms) |
+| Finding sentences | `ANALYSIS.strings.findings` |
 
 Quick answers for the helper / refuge / roll call feature:
 
@@ -630,14 +711,16 @@ exit-b/
       fire.js / smoke.js / doors.js / round.js      pure sims
       collision.js / outside.js / liftBelongings.js pure movement + rules
       npc.js            coworkers, helper, refuge choice, warden, roll call scoring
+      buildingAnalysis.js / exposure.js             pure graph analysis + dose/ASET/RSET
       bestRoute.js / runLog.js / debrief.js         pure A*, recorder, score/checklist
       fireVisuals.js / smokeVisuals.js / npcVisuals.js
       outsideVisuals.js / refugeVisuals.js / postfx.js
+      heatmapDraw.js / HeatMap.jsx                  safety-distance heat map canvas
       audio.js          synthesised Web Audio graph
       Hud.jsx / minimap.js / compass.js / hudStore.js
       EndScreens.jsx / RollCall.jsx / Debrief.jsx / debriefDraw.js
       HowToPlay.jsx / ErrorBoundary.jsx
-  tests/                node --test suite (14 files, 140 tests)
+  tests/                node --test suite (15 files, 154 tests)
   CLAUDE.md             living "Current state" notes kept by Claude Code
 ```
 
@@ -670,7 +753,7 @@ The prompts, `CLAUDE.md` and `docs/SESSION_LOG*.md` are kept in the repository a
 
 - Automatic plan reading that is robust on illustrated plans (for example a vision model with the trace editor as a safety net), evaluated on a larger set of real plans.
 - Multi-floor buildings with stairwell drills.
-- A calibrated smoke and evacuation model (for example comparing required and available safe egress time) with the current model replaced or validated against a reference tool.
+- A calibrated smoke and evacuation model: replacing the simplified ASET/RSET dose model and the cell-distance building analysis with a validated model (for example compared against a reference evacuation tool or engineering guidance), while keeping the teaching-friendly debrief.
 - Crowd queuing at doors, and a "discover the fire" mode (raise the alarm first).
 - Touch controls, additional languages, and a user study of drill awareness.
 - A mode for safety officers: run a drill, then export the debrief for discussion.
