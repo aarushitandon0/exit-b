@@ -1982,7 +1982,8 @@ export const EDITOR = {
  *
  * Quick answers:
  *   Score weights ............... DEBRIEF.weights (must sum to 100)
- *   Pre-movement speed penalty .. DEBRIEF.speed.stillPenaltyPerSecond, maxStillPenalty
+ *   Speed score (margin) ........ ANALYSIS.score.marginShare (mechanics 5: margin / ASET)
+ *   Stood-still info line ....... DEBRIEF.speed.showStillAbove (no points penalty)
  *   Checklist thresholds ........ DEBRIEF.thresholds (quick move, smoke share,
  *                                 crouch share, blocked-exit near/crowd window)
  *   Recorder timeline slots ..... DEBRIEF.recorder.maxTimelineCells (fire/smoke growth)
@@ -1997,17 +1998,16 @@ export const DEBRIEF = {
   // Points out of 100. Change these to rebalance the score (keep the sum at 100).
   weights: {
     escaped: 40, // reached the assembly point (full weight only on a win, no partial)
-    speed: 20, // time left on the round timer, minus the pre-movement penalty
+    speed: 20, // margin (ASET - RSET) as a share of ASET; see ANALYSIS.score.marginShare
     route: 15, // best route length / actual path length, capped at 1
     breath: 10, // breath left at the end
     safety: 15, // equal share per applicable checklist item done
   },
 
-  // SPEED component: seconds standing still after the alarm before the first
-  // movement reduce the earned points, shown as "STOOD STILL FOR X s".
+  // SPEED component info line: seconds standing still after the alarm before
+  // the first movement are shown as "STOOD STILL FOR X s" (information only —
+  // the speed points themselves come from the ASET/RSET margin, mechanics 5).
   speed: {
-    stillPenaltyPerSecond: 0.5, // points lost per second of pre-movement time
-    maxStillPenalty: 10, // cap on the still penalty (points)
     showStillAbove: 0.2, // seconds: below this the STOOD STILL line is hidden
   },
 
@@ -2382,6 +2382,155 @@ export const DEBRIEF = {
     tagline: { x: 64, y: 1292, size: 44 }, // "Know your second way out."
     fontMono: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
     fontNumbers: '"Barlow Condensed", "Inter Tight", Arial, sans-serif',
+  },
+}
+
+/**
+ * ANALYSIS — mechanics 5: building graph analysis (critical exit, dead ends,
+ * farthest point), exposure dose (ASET vs RSET), block mode, the heat map and
+ * the editor REPORT tab. Pure logic lives in src/game/buildingAnalysis.js and
+ * src/game/exposure.js; drawing in src/game/heatmapDraw.js + HeatMap.jsx.
+ * Everything here is a simplified teaching model, NOT a validated fire
+ * simulation, and every distance is in CELLS only.
+ *
+ * Quick answers:
+ *   Dose rate k ................ ANALYSIS.dose.k (dose += k * exposure * dt)
+ *   ASET threshold ............. ANALYSIS.dose.asetThreshold (dose units)
+ *   Failure threshold .......... ANALYSIS.dose.failureThreshold (dose units)
+ *   Speed-score margin share ... ANALYSIS.score.marginShare (full points at margin >= share * ASET)
+ *   Finding thresholds ......... ANALYSIS.findings.deadEnd / .singleExitZone
+ *   Block mode key + strings ... ANALYSIS.blockMode
+ *   Exposure bar strings ....... ANALYSIS.exposure
+ *   Heat map colours / size .... ANALYSIS.heat
+ *   Editor REPORT debounce ..... ANALYSIS.editor.debounceMs
+ */
+export const ANALYSIS = {
+  // Exposure dose model: dose = k * exposure * dt, summed from the same
+  // head-height exposure (smoke.exposureAt) the breath bar already uses.
+  dose: {
+    k: 0.05, // dose per second at full exposure (0..1): 0.5 exposure for 12 s -> 0.3
+    asetThreshold: 0.3, // dose at which conditions are treated as dangerous (ASET)
+    failureThreshold: 1.0, // dose at which conditions are treated as unsurvivable
+  },
+
+  // SPEED score (20 pts) is the margin: full points at margin >= marginShare *
+  // ASET, scaled down linearly to 0 at margin 0 or less.
+  score: {
+    marginShare: 0.5, // share of ASET the margin must cover for full speed points
+  },
+
+  // Finding thresholds for the graph analysis (all distances in cells).
+  findings: {
+    deadEnd: {
+      minDistanceToExit: 8, // a dead-end chain farther than this from any exit is reported
+      maxChainCells: 80, // safety cap on how far a degree-2 chain is followed
+    },
+    singleExitZone: {
+      minGapCells: 6, // second-nearest exit at least this much farther than the nearest
+      minCells: 4, // connected zone of at least this many cells is reported
+    },
+  },
+
+  // Block mode: USUAL (exit nearest the seat, the default) or CRITICAL (the
+  // exit whose loss raises the average safety distance most).
+  blockMode: {
+    storageKey: 'exitb.blockMode', // localStorage key ('critical' = CRITICAL mode)
+    usual: 'usual',
+    critical: 'critical',
+    modes: { usual: 'USUAL EXIT', critical: 'MOST CRITICAL' },
+    pauseLabel: 'BLOCKED EXIT',
+    pauseHint: {
+      usual: 'The drill blocks the exit nearest your desk, as usual.',
+      critical: 'The drill blocks the exit this floor depends on most.',
+    },
+    toggleLabel: 'BLOCK THE MOST CRITICAL EXIT',
+    criticalLine: (id) => `EXIT ${id} SERVES MOST OF THIS FLOOR.`,
+    sameSeatNote: 'IN CRITICAL MODE BOTH SEATS BLOCK THE SAME EXIT.',
+  },
+
+  strings: {
+    note: 'Simplified teaching model, not a validated simulation.',
+    cellsNote: 'Distances in cells.',
+    reportTitle: 'BUILDING REPORT',
+    editorReportEmpty: 'Add at least one exit to see the building report.',
+    updating: 'UPDATING…',
+    analysedIn: (ms) => `ANALYSED IN ${ms.toFixed(1)} ms`,
+    legendNear: 'NEAR AN EXIT',
+    legendFar: 'FAR FROM AN EXIT',
+    legendCritical: 'CRITICAL EXIT',
+    legendFarthest: 'FARTHEST POINT',
+    criticalExit: (id) => `CRITICAL EXIT: ${id}`,
+    noExits: 'No exits yet.',
+    findings: {
+      critical: (id, loadPct, growthPct) =>
+        `Exit ${id} carries ${loadPct}% of this floor. If it is blocked the average walk to safety grows by ${growthPct}%.`,
+      criticalCutOff: (id, loadPct, n) =>
+        `Exit ${id} carries ${loadPct}% of this floor. If it is blocked, ${n} ${n === 1 ? 'cell is' : 'cells are'} cut off from every exit.`,
+      average: (d) => `The average walk to an exit is ${d} cells.`,
+      farthest: (d) => `The farthest point is ${d} cells from an exit.`,
+      deadEndsNone: 'No dead-end corridors.',
+      deadEndsOne: (len) => `1 dead-end corridor, ${len} cells long.`,
+      deadEndsMany: (count, len) => `${count} dead-end corridors; the longest is ${len} cells long.`,
+      singleExitNone: 'No single-exit zones.',
+      singleExitOne: (id, cells) => `1 single-exit zone (${cells} cells) relies on Exit ${id} alone.`,
+      singleExitMany: (count, cells, id) =>
+        `${count} single-exit zones (${cells} cells in total) rely on Exit ${id} alone.`,
+    },
+  },
+
+  // Exposure bar (debrief): RSET against ASET.
+  exposure: {
+    title: 'TIME YOU NEEDED VS TIME YOU HAD',
+    rsetLabel: 'TIME YOU NEEDED (RSET)',
+    asetLabel: 'TIME YOU HAD (ASET)',
+    marginLabel: 'MARGIN',
+    marginPositive: (s) => `You escaped ${s} s before conditions became dangerous.`,
+    marginNegative: (s) => `Conditions became dangerous ${s} s before you reached safety.`,
+    marginZero: 'You reached safety just as conditions became dangerous.',
+    noRset: 'You did not reach the assembly point.',
+    failureNote: (t) => `Dose passed the failure threshold at ${t} s.`,
+    asetNotReached: 'Conditions stayed survivable for the whole round.',
+    stoodStill: (s) => `STOOD STILL FOR ${s} s`,
+    rsetShort: 'RSET',
+    asetShort: 'ASET',
+    marginShort: 'MARGIN',
+    seconds: (s) => `${s} s`,
+  },
+
+  // Editor REPORT tab + sample picker preview.
+  editor: {
+    traceTab: 'TRACE',
+    reportTab: 'REPORT',
+    debounceMs: 150, // ms after the last edit before the report recomputes
+    back: 'BACK',
+    reportButton: 'REPORT',
+  },
+
+  // Heat map drawing: safety distance, cool steel near exits to amber far away.
+  heat: {
+    width: 360, // logical canvas size (square), scaled by CSS to fit
+    pad: 12, // px padding inside the canvas
+    near: '#8FB3C7', // steel blue: next to an exit
+    mid: '#C9A85A', // blend midpoint
+    far: '#FFB020', // amber: far from any exit
+    unreachable: '#5A1E22', // floor that cannot reach an exit at all
+    wall: '#3F6480',
+    wallEdge: '#6F97B2',
+    backing: '#070C13',
+    grid: 'rgba(143, 179, 199, 0.08)',
+    exit: '#3DFF8F',
+    exitInk: '#0B0D10',
+    door: '#FFB020',
+    critical: '#FF3B3B', // outline around the critical exit
+    farthest: '#FF6A1A', // target ring on the farthest point
+    seat: '#E6F1F7',
+    label: '#8FB3C7',
+    legendSize: 9, // px font for exit letters
+  },
+
+  debrief: {
+    heatWidth: 340, // px CSS width of the heat map in the debrief
+    heatMaxDpr: 2,
   },
 }
 

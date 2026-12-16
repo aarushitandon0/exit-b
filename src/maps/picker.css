@@ -106,28 +106,164 @@
 }
 
 .pk-card {
-  appearance: none;
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: 6px;
-  padding: 12px 10px 12px;
+  padding: 8px 8px 8px;
   border: 1px solid var(--pk-border);
   border-radius: 6px;
   background: rgba(143, 179, 199, 0.03);
-  color: var(--pk-steel);
-  font-family: inherit;
-  cursor: pointer;
-  text-align: center;
   transition: border-color 140ms ease, background 140ms ease;
 }
 .pk-card:hover {
   border-color: var(--pk-green);
   background: rgba(61, 255, 143, 0.06);
 }
-.pk-card:focus-visible {
+.pk-card-main {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--pk-steel);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: center;
+}
+.pk-card-main:focus-visible {
   outline: 1px solid var(--pk-green);
   outline-offset: 3px;
+}
+.pk-card-report {
+  appearance: none;
+  padding: 5px 8px;
+  border: 1px solid var(--pk-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pk-steel-dim);
+  font-family: inherit;
+  font-size: 8px;
+  letter-spacing: 0.18em;
+  cursor: pointer;
+}
+.pk-card-report:hover,
+.pk-card-report:focus-visible {
+  outline: none;
+  border-color: var(--pk-amber);
+  color: var(--pk-amber);
+}
+
+/* report preview (mechanics 5) */
+.pk-report {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pk-report-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pk-report-title {
+  margin: 0 0 4px;
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  color: var(--pk-amber);
+}
+.pk-report-name {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--pk-steel);
+}
+.pk-report-name span {
+  font-weight: 400;
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  color: var(--pk-green);
+}
+.pk-report-body {
+  display: grid;
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.pk-report-map {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pk-heatmap {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 3px;
+}
+.pk-report-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  color: var(--pk-steel-dim);
+}
+.pk-heat-gradient {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 100px;
+}
+.pk-heat-gradient::before {
+  content: '';
+  display: block;
+  height: 5px;
+  background: linear-gradient(90deg, #8fb3c7, #c9a85a, #ffb020);
+}
+.pk-heat-gradient i {
+  font-style: normal;
+  font-size: 7px;
+}
+.pk-heat-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pk-heat-key b {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+}
+.pk-heat-key.is-critical b {
+  border: 2px solid #ff3b3b;
+}
+.pk-heat-key.is-farthest b {
+  border-radius: 50%;
+  border: 1.5px solid #ff6a1a;
+}
+.pk-findings {
+  margin: 0;
+  padding: 0 0 0 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 10px;
+  line-height: 1.55;
+  color: var(--pk-steel);
+}
+.pk-findings li::marker {
+  color: var(--pk-green);
+}
+.pk-note {
+  margin: 10px 0 0;
+  font-size: 8px;
+  line-height: 1.5;
+  letter-spacing: 0.06em;
+  color: var(--pk-steel-dim);
 }
 .pk-thumb {
   display: block;
@@ -152,7 +288,7 @@
   .pk-cards {
     grid-template-columns: 1fr;
   }
-  .pk-card {
+  .pk-card-main {
     flex-direction: row;
     flex-wrap: wrap;
     justify-content: flex-start;
@@ -162,5 +298,8 @@
   .pk-card-name,
   .pk-card-type {
     margin-top: 0;
+  }
+  .pk-report-body {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

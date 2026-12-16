@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { DEBRIEF, HUD, LIFT, OUTSIDE, RESULT } from './constants.js'
+import { ANALYSIS, DEBRIEF, HUD, LIFT, OUTSIDE, RESULT } from './constants.js'
 
 // All colours, sizes and timings arrive as CSS custom properties from RESULT.
 const briefingVars = {
@@ -9,6 +9,7 @@ const briefingVars = {
   '--res-briefing-line2': RESULT.colors.briefingLine2,
   '--res-briefing-floor': RESULT.colors.briefingFloor,
   '--res-briefing-hint': RESULT.colors.briefingHint,
+  '--res-red': RESULT.colors.red,
   '--res-briefing-fade': `${RESULT.briefing.lineFade}s`,
   '--res-briefing-line-delay': `${RESULT.briefing.lineDelay}s`,
   '--res-briefing-floor-delay': `${RESULT.briefing.lineDelay + RESULT.briefing.floorDelay}s`,
@@ -58,13 +59,35 @@ const resultVars = {
  * Opening overlay (~3 s): two lines fading in one by one with the floor label.
  * The game loop freezes the sims and timer until it clears or is skipped.
  */
-export function Briefing({ floorLabel, seatLabel = null }) {
+export function Briefing({
+  floorLabel,
+  seatLabel = null,
+  criticalLine = null,
+  sameSeatNote = null,
+  criticalMode = false,
+  onToggleBlockMode = null,
+}) {
   return (
     <div className="briefing" style={briefingVars} role="status" aria-live="polite">
       <p className="briefing-line is-first">{RESULT.briefing.lines[0]}</p>
       <p className="briefing-line is-second">{RESULT.briefing.lines[1]}</p>
       <div className="briefing-floor">{floorLabel}</div>
       {seatLabel && <div className="briefing-floor briefing-seat">{seatLabel}</div>}
+      {criticalLine && <div className="briefing-critical">{criticalLine}</div>}
+      {sameSeatNote && <div className="briefing-block-note">{sameSeatNote}</div>}
+      {onToggleBlockMode && (
+        <button
+          type="button"
+          className={`briefing-block-toggle${criticalMode ? ' is-on' : ''}`}
+          aria-pressed={criticalMode}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleBlockMode()
+          }}
+        >
+          {ANALYSIS.blockMode.toggleLabel}
+        </button>
+      )}
       <div className="briefing-skip" aria-hidden="true">
         {RESULT.briefing.skipHint}
       </div>

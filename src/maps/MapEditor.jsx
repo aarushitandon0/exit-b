@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { EDITOR, MAPREAD, TRACE } from '../game/constants.js'
+import { ANALYSIS, EDITOR, MAPREAD, TRACE } from '../game/constants.js'
+import { analyzeBuilding } from '../game/buildingAnalysis.js'
+import HeatMap from '../game/HeatMap.jsx'
 import {
   paintCell,
   fillRect,
@@ -105,6 +107,10 @@ export default function MapEditor({
   const [gridOn, setGridOn] = useState(true)
   const [suggestBusy, setSuggestBusy] = useState(false)
   const [status, setStatus] = useState(null) // { text, kind: 'ok' | 'warn' | 'error' }
+  // REPORT tab (mechanics 5): live building analysis + heat map, recomputed on
+  // a short debounce after each edit while the tab is open.
+  const [tab, setTab] = useState('trace') // 'trace' | 'report'
+  const [report, setReport] = useState(null) // { analysis, ms, map }
   const historyRef = useRef(history)
   historyRef.current = history
   const toolRef = useRef(tool)
@@ -340,6 +346,18 @@ export default function MapEditor({
       }
     }, 0)
   }, [trace])
+
+  // REPORT tab: analyse the map after a short debounce whenever it changes, so
+  // the report is live after each edit and ready the moment the tab opens.
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const t0 = performance.now()
+      const analysis = analyzeBuilding(map)
+      setReport({ analysis, ms: performance.now() - t0, map })
+    }, ANALYSIS.editor.debounceMs)
+    return () => window.clearTimeout(id)
+  }, [map])
+  const reportStale = report !== null && report.map !== map
 
   const activeType = map.buildingType ?? 'auto'
   const confidencePct =
@@ -589,19 +607,83 @@ export default function MapEditor({
             <p className="mr-ed-note">{S.toolsHint}</p>
           </div>
 
-          <div className="mr-preview">
-            <EditorCanvas
-              map={map}
-              blockedExit={blockedExit}
-              seats={seats}
-              seatIndex={activeSeat}
-              tool={tool}
-              gridLines={gridOn}
-              onPaintCells={onPaintCells}
-              onRect={onRect}
-              underlay={underlay && underlayOn ? { canvas: underlay.canvas, opacity: underlayOpacity } : null}
-            />
+          <div className="mr-tabs" role="tablist" aria-label="Editor view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'trace'}
+              className={`mr-tab${tab === 'trace' ? ' is-active' : ''}`}
+              onClick={() => setTab('trace')}
+            >
+              {ANALYSIS.editor.traceTab}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'report'}
+              className={`mr-tab${tab === 'report' ? ' is-active' : ''}`}
+              onClick={() => setTab('report')}
+            >
+              {ANALYSIS.editor.reportTab}
+            </button>
           </div>
+          {tab === 'trace' ? (
+            <div className="mr-preview">
+              <EditorCanvas
+                map={map}
+                blockedExit={blockedExit}
+                seats={seats}
+                seatIndex={activeSeat}
+                tool={tool}
+                gridLines={gridOn}
+                onPaintCells={onPaintCells}
+                onRect={onRect}
+                underlay={underlay && underlayOn ? { canvas: underlay.canvas, opacity: underlayOpacity } : null}
+              />
+            </div>
+          ) : (
+            <div className="mr-preview mr-report">
+              {report && report.analysis.exitCount === 0 ? (
+                <p className="mr-ed-note">{ANALYSIS.strings.editorReportEmpty}</p>
+              ) : report ? (
+                <>
+                  <HeatMap
+                    map={report.map}
+                    analysis={report.analysis}
+                    size={EDITOR.layout.canvasMax}
+                    dpr={Math.min(window.devicePixelRatio || 1, 2)}
+                    className="heatmap-canvas mr-heatmap"
+                  />
+                  <div className="mr-report-legend" aria-hidden="true">
+                    <span className="mr-heat-gradient">
+                      <i>{ANALYSIS.strings.legendNear}</i>
+                      <i>{ANALYSIS.strings.legendFar}</i>
+                    </span>
+                    <span className="mr-heat-key is-critical">
+                      <b />
+                      {ANALYSIS.strings.legendCritical}
+                    </span>
+                    <span className="mr-heat-key is-farthest">
+                      <b />
+                      {ANALYSIS.strings.legendFarthest}
+                    </span>
+                  </div>
+                  <ul className="mr-findings">
+                    {report.analysis.findings.map((line, i) => (
+                      <li key={`${i}-${line}`}>{line}</li>
+                    ))}
+                  </ul>
+                  <p className="mr-ed-note">
+                    {reportStale ? `${ANALYSIS.strings.updating} · ` : ''}
+                    {ANALYSIS.strings.analysedIn(report.ms)} · {ANALYSIS.strings.note}{' '}
+                    {ANALYSIS.strings.cellsNote}
+                  </p>
+                </>
+              ) : (
+                <p className="mr-ed-note">{ANALYSIS.strings.updating}</p>
+              )}
+            </div>
+          )}
           <p className={`mr-status mr-status--${status?.kind ?? 'idle'}`} role="status" aria-live="polite">
             {status?.text ?? ''}
           </p>

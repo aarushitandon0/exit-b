@@ -27,6 +27,8 @@ import { createRefugeVisuals } from './refugeVisuals.js'
 import { clearInteraction, setInteraction, setTeam } from './hudStore.js'
 import { findBestRoute } from './bestRoute.js'
 import { buildDebrief } from './debrief.js'
+import { analyzeBuilding } from './buildingAnalysis.js'
+import { createDoseTracker } from './exposure.js'
 import { audio, panFor } from './audio.js'
 import Hud from './Hud.jsx'
 import { Briefing, ResultScreen } from './EndScreens.jsx'
@@ -35,6 +37,7 @@ import RollCall from './RollCall.jsx'
 import HowToPlay from './HowToPlay.jsx'
 import { GameErrorCard, hasWebGL } from './ErrorBoundary.jsx'
 import {
+  ANALYSIS,
   BELONGINGS,
   COLORS,
   CROUCH,
@@ -87,7 +90,15 @@ const CAPTURED = new Set([
   ...CROUCH_KEYS,
 ])
 
-export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample }) {
+export default function Game({
+  map,
+  onExit,
+  onNextSeat,
+  onAbout,
+  onPlaySample,
+  blockMode = ANALYSIS.blockMode.usual,
+  onBlockModeChange,
+}) {
   const hostRef = useRef(null)
   // Auto-furnish once per map (deterministic, runtime only). Attached to the
   // map object so the minimap can draw furniture cells; never written to JSON.
@@ -96,6 +107,14 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
     map.furniture = result
     return result
   }, [map])
+  // CRITICAL block mode (mechanics 5): the exit the floor depends on most.
+  // Analysis runs once per map/furnish; the usual (nearest) exit is the default.
+  const criticalExit = useMemo(() => {
+    const a = analyzeBuilding(map, { blocked: furnish.blocked })
+    if (!a.criticalExitId) return null
+    return (map.exits ?? []).find((e) => e.id === a.criticalExitId) ?? null
+  }, [map, furnish])
+  const criticalMode = blockMode === ANALYSIS.blockMode.critical && criticalExit !== null
   // Live sim state for the HUD. Written every frame, read at ~10 Hz by Hud.
   const hudStateRef = useRef({})
   // Warm irritation tint when the player's eyes are inside the smoke layer.
@@ -224,8 +243,14 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
     camera.rotation.order = 'YXZ'
 
     // The "usual exit" is the one with the shortest walking path from the seat.
-    // That is the exit the drill blocks.
-    const usualExit = findUsualExit(map, map.youAreHere, furnish.blocked)
+    // That is the exit the drill blocks — unless CRITICAL block mode is on, in
+    // which case the most critical exit (buildingAnalysis) takes its place
+    // everywhere: fire start, red X sign, assembly point, NPCs, HUD, debrief.
+    const usualByDistance = findUsualExit(map, map.youAreHere, furnish.blocked)
+    const usualExit =
+      criticalMode && criticalExit
+        ? { ...criticalExit, distance: usualByDistance?.distance ?? 0 }
+        : usualByDistance
     if (usualExit) {
       console.log(
         `[Exit B] usual exit: ${usualExit.id} at (${usualExit.x}, ${usualExit.y}) ` +
@@ -318,6 +343,9 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
     // ---- briefing / result / run recorder ---------------------------------
     // Read-only recorder for the later debrief (no UI reads it except stats).
     const runLog = createRunLog()
+    // Exposure dose accumulator (mechanics 5): extra recorded quantity from the
+    // same head-height exposure the breath bar uses; breath/round unchanged.
+    const dose = createDoseTracker()
     let briefingActive = true
     let briefingUntil = performance.now() + RESULT.briefing.duration * 1000
     let resultActive = false
@@ -545,6 +573,7 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       setTeam([])
       runLog.reset()
       runLog.setNpcCount(peopleCount)
+      dose.reset()
       loggedFireCount = 0
       smokeSeen.fill(0)
       // every new round (first start, Restart, Play again, R) opens on the briefing
@@ -630,7 +659,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       data.buildMs = t2 - t0
       console.log(
         `[Exit B] debrief built in ${(t2 - t0).toFixed(1)} ms ` +
-          `(A* ${(t1 - t0).toFixed(1)} ms, score + checklist ${(t2 - t1).toFixed(1)} ms)`,
+          `(A* ${(t1 - t0).toFixed(1)} ms, score + checklist + analysis ${(t2 - t1).toFixed(1)} ms, ` +
+          `analysis ${(data.analysisMs ?? 0).toFixed(1)} ms)`,
       )
       setDebrief(data)
       setShowDebriefBoth(true)
@@ -690,6 +720,14 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         if (e.repeat) return
         audio.unlock()
         audio.toggleMute()
+        return
+      }
+      // the briefing's block-mode toggle handles its own Enter/Space
+      if (
+        e.target &&
+        e.target.closest &&
+        e.target.closest('.briefing-block-toggle')
+      ) {
         return
       }
       // briefing: any key skips straight into the round (never pauses/restarts)
@@ -1047,6 +1085,7 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       const eye = PLAYER.eyeHeight - crouchAmount * (PLAYER.eyeHeight - CROUCH.height)
       const exp = smoke.exposureAt(player.x, player.z, eye)
       round.update(chunk, { smoke: exp, crouching: crouchAmount > 0.5, burned: onFireChunk })
+      dose.step(chunk, exp)
       updateNpcs(chunk)
     }
 
@@ -1320,6 +1359,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         smokeExposure = smoke.exposureAt(player.x, player.z, eyeHeight)
 
         round.update(dt, { smoke: smokeExposure, crouching: crouchAmount > 0.5, burned: onFire })
+        // exposure dose (mechanics 5): extra recorded quantity, breath unchanged
+        dose.step(dt, smokeExposure)
 
         // coworker NPCs: logic at 10 Hz, movement interpolated every frame
         updateNpcs(dt)
@@ -1456,6 +1497,7 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         smokeExposure,
         nearestFireDist,
         Math.abs(player.speed) > RESULT.recorder.moveSpeed,
+        dose.dose,
       )
 
       // round just ended: freeze the sims and raise the result overlay over
@@ -1885,7 +1927,7 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [map, onExit, onNextSeat, onAbout, furnish])
+  }, [map, onExit, onNextSeat, onAbout, furnish, blockMode, criticalExit, criticalMode])
 
   if (webglMissing) {
     return (
@@ -1945,6 +1987,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         onModeChange={changeMode}
         onHowToPlay={() => actionsRef.current.openHowTo?.()}
         onAbout={() => onAbout?.()}
+        blockMode={blockMode}
+        onBlockModeChange={onBlockModeChange}
       />
       {howTo && (
         <HowToPlay
@@ -2011,6 +2055,23 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
           floorLabel={map.floorLabel || HUD.floorFallback}
           seatLabel={
             map.seatTotal > 1 ? EDITOR.seats.label(map.seatIndex, map.seatTotal) : null
+          }
+          criticalLine={
+            criticalMode && criticalExit
+              ? ANALYSIS.blockMode.criticalLine(criticalExit.id)
+              : null
+          }
+          sameSeatNote={
+            criticalMode && map.seatTotal > 1 ? ANALYSIS.blockMode.sameSeatNote : null
+          }
+          criticalMode={criticalMode}
+          onToggleBlockMode={
+            onBlockModeChange
+              ? () =>
+                  onBlockModeChange(
+                    criticalMode ? ANALYSIS.blockMode.usual : ANALYSIS.blockMode.critical,
+                  )
+              : null
           }
         />
       )}

@@ -1104,3 +1104,103 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- editor REPORT tab (mechanics 5) ------------------------------------- */
+.mr-tabs {
+  display: flex;
+  gap: 0;
+  border: 1px solid var(--ed-chip-border, rgba(143, 179, 199, 0.32));
+  width: fit-content;
+}
+.mr-tab {
+  appearance: none;
+  padding: 6px 16px;
+  border: none;
+  background: transparent;
+  color: var(--mr-steel-dim, rgba(143, 179, 199, 0.6));
+  font-family: inherit;
+  font-size: var(--ed-tool-key-font, 10px);
+  letter-spacing: 0.16em;
+  cursor: pointer;
+}
+.mr-tab + .mr-tab {
+  border-left: 1px solid var(--ed-chip-border, rgba(143, 179, 199, 0.32));
+}
+.mr-tab.is-active {
+  background: var(--ed-chip-active-bg, rgba(61, 255, 143, 0.12));
+  color: var(--ed-chip-active-text, #3dff8f);
+  font-weight: 500;
+}
+.mr-tab:focus-visible {
+  outline: 1px solid var(--mr-green, #3dff8f);
+  outline-offset: 2px;
+}
+.mr-report {
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.mr-heatmap {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+.mr-report-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  color: var(--mr-steel-dim, rgba(143, 179, 199, 0.6));
+  color: var(--mr-steel-dim, rgba(143, 179, 199, 0.6));
+}
+.mr-heat-gradient {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 110px;
+}
+.mr-heat-gradient::before {
+  content: '';
+  display: block;
+  height: 6px;
+  background: linear-gradient(90deg, #8fb3c7, #c9a85a, #ffb020);
+}
+.mr-heat-gradient i {
+  font-style: normal;
+  font-size: 8px;
+}
+.mr-heat-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.mr-heat-key b {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+}
+.mr-heat-key.is-critical b {
+  border: 2px solid #ff3b3b;
+}
+.mr-heat-key.is-farthest b {
+  border-radius: 50%;
+  border-radius: 50%;
+  border: 1.5px solid #ff6a1a;
+}
+.mr-findings {
+  margin: 0;
+  padding: 0 0 0 16px;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--mr-steel, #8fb3c7);
+}
+.mr-findings li::marker {
+  color: var(--mr-green, #3dff8f);
+}

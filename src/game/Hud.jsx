@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-500.css'
 import '@fontsource/barlow-condensed/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
-import { ABOUT, BELONGINGS, DOORS, HOWTO, HUD, LIFT, NPC, OUTSIDE, ROUND } from './constants.js'
+import { ABOUT, ANALYSIS, BELONGINGS, DOORS, HOWTO, HUD, LIFT, NPC, OUTSIDE, ROUND } from './constants.js'
 import {
   buildStaticLayer,
   createFog,
@@ -217,7 +217,17 @@ function MapOverlay({ map, stateRef }) {
 }
 
 /** Esc pause panel: freezes the round until Resume / Restart / Back. */
-function PausePanel({ mode, onResume, onRestart, onBack, onModeChange, onHowToPlay, onAbout }) {
+function PausePanel({
+  mode,
+  onResume,
+  onRestart,
+  onBack,
+  onModeChange,
+  onHowToPlay,
+  onAbout,
+  blockMode,
+  onBlockModeChange,
+}) {
   const resumeRef = useRef(null)
   useEffect(() => {
     resumeRef.current?.focus()
@@ -275,6 +285,25 @@ function PausePanel({ mode, onResume, onRestart, onBack, onModeChange, onHowToPl
           </div>
           <p className="pause-mode-hint">{HUD.pause.modeHint[mode]}</p>
         </div>
+        {onBlockModeChange && (
+          <div className="pause-mode">
+            <div className="pause-mode-label">{ANALYSIS.blockMode.pauseLabel}</div>
+            <div className="pause-mode-toggle" role="group" aria-label={ANALYSIS.blockMode.pauseLabel}>
+              {[ANALYSIS.blockMode.usual, ANALYSIS.blockMode.critical].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`pause-mode-btn${blockMode === m ? ' is-active' : ''}`}
+                  aria-pressed={blockMode === m}
+                  onClick={() => onBlockModeChange(m)}
+                >
+                  {ANALYSIS.blockMode.modes[m]}
+                </button>
+              ))}
+            </div>
+            <p className="pause-mode-hint">{ANALYSIS.blockMode.pauseHint[blockMode] ?? ''}</p>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -299,6 +328,8 @@ export default function Hud({
   onModeChange,
   onHowToPlay,
   onAbout,
+  blockMode = ANALYSIS.blockMode.usual,
+  onBlockModeChange,
 }) {
   const [small, setSmall] = useState(
     () => window.matchMedia(`(max-width: ${HUD.map.breakpoint - 1}px)`).matches,
@@ -786,6 +817,8 @@ export default function Hud({
           onModeChange={onModeChange}
           onHowToPlay={onHowToPlay}
           onAbout={onAbout}
+          blockMode={blockMode}
+          onBlockModeChange={onBlockModeChange}
         />
       )}
     </div>

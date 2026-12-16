@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { DEBRIEF, HUD } from './constants.js'
+import { ANALYSIS, DEBRIEF, HUD } from './constants.js'
 import { buildDebriefScene, drawDebriefFrame, renderShareCard } from './debriefDraw.js'
+import HeatMap from './HeatMap.jsx'
 
 // All colours, sizes and timings arrive as CSS custom properties from DEBRIEF.
 const debriefVars = {
@@ -223,6 +224,18 @@ export default function Debrief({ data, onPlayAgain, onBackToMenu, onBackToResul
   const scorePct = Math.max(0, Math.min(100, data.total))
   const statusText = { done: S.checklist.done, missed: S.checklist.missed, na: S.checklist.na }
 
+  // Exposure bar (mechanics 5): RSET against ASET, margin in seconds.
+  const EX = ANALYSIS.exposure
+  const ex = data.exposure ?? null
+  const exScale = ex ? Math.max(ex.aset, ex.rset ?? 0, 1) : 1
+  const asetPct = ex ? (ex.aset / exScale) * 100 : 0
+  const rsetPct = ex && ex.rset !== null ? (ex.rset / exScale) * 100 : null
+  const margin = ex ? ex.margin : null
+  const heatDpr =
+    typeof window !== 'undefined'
+      ? Math.min(window.devicePixelRatio || 1, ANALYSIS.debrief.heatMaxDpr)
+      : 1
+
   return (
     <div
       className="debrief-overlay"
@@ -354,6 +367,58 @@ export default function Debrief({ data, onPlayAgain, onBackToMenu, onBackToResul
           </div>
         </div>
 
+        {/* ---- exposure: time you needed vs time you had (mechanics 5) --- */}
+        {ex && (
+          <section className="debrief-panel debrief-aset notched">
+            <CornerTicks />
+            <h2 className="debrief-section-title">{EX.title}</h2>
+            <div className="debrief-aset-bar" aria-hidden="true">
+              <span
+                className="debrief-aset-safe"
+                style={{ width: `${rsetPct !== null ? Math.min(asetPct, rsetPct) : 0}%` }}
+              />
+              {rsetPct !== null && rsetPct > asetPct && (
+                <span
+                  className="debrief-aset-over"
+                  style={{ left: `${asetPct}%`, width: `${rsetPct - asetPct}%` }}
+                />
+              )}
+              {rsetPct !== null && (
+                <span className="debrief-aset-mark is-rset" style={{ left: `${rsetPct}%` }}>
+                  <i>{EX.rsetShort}</i>
+                </span>
+              )}
+              <span className="debrief-aset-mark is-aset" style={{ left: `${asetPct}%` }}>
+                <i>{EX.asetShort}</i>
+              </span>
+            </div>
+            <div className="debrief-aset-stats">
+              <span>
+                {EX.rsetLabel}: <b>{ex.rset !== null ? EX.seconds(formatPoints(ex.rset)) : '—'}</b>
+              </span>
+              <span>
+                {EX.asetLabel}: <b>{EX.seconds(formatPoints(ex.aset))}</b>
+              </span>
+              <span className={margin === null ? '' : margin >= 0 ? 'is-good' : 'is-bad'}>
+                {EX.marginLabel}:{' '}
+                <b>
+                  {margin === null
+                    ? '—'
+                    : `${margin >= 0 ? '+' : '−'}${formatPoints(Math.abs(margin))} s`}
+                </b>
+              </span>
+            </div>
+            <p className={`debrief-aset-sentence${margin !== null && margin < 0 ? ' is-bad' : ''}`}>
+              {ex.sentence}
+            </p>
+            {ex.failureTime !== null && (
+              <p className="debrief-aset-failure">{EX.failureNote(formatPoints(ex.failureTime))}</p>
+            )}
+            {!ex.asetReached && <p className="debrief-aset-failure">{EX.asetNotReached}</p>}
+            <p className="debrief-note">{ANALYSIS.strings.note}</p>
+          </section>
+        )}
+
         {/* ---- building card --------------------------------------------- */}
         <section className="debrief-panel debrief-building notched">
           <CornerTicks />
@@ -367,6 +432,49 @@ export default function Debrief({ data, onPlayAgain, onBackToMenu, onBackToResul
             ))}
           </ol>
         </section>
+
+        {/* ---- building report: findings + heat map (mechanics 5) -------- */}
+        {data.analysis && (
+          <section className="debrief-panel debrief-report notched">
+            <CornerTicks />
+            <h2 className="debrief-section-title">{ANALYSIS.strings.reportTitle}</h2>
+            <div className="debrief-report-grid">
+              <div className="debrief-report-map">
+                <HeatMap
+                  map={data.map}
+                  analysis={data.analysis}
+                  size={ANALYSIS.debrief.heatWidth}
+                  dpr={heatDpr}
+                  className="heatmap-canvas debrief-heatmap"
+                />
+                <div className="debrief-report-legend" aria-hidden="true">
+                  <span className="debrief-heat-gradient">
+                    <i>{ANALYSIS.strings.legendNear}</i>
+                    <i>{ANALYSIS.strings.legendFar}</i>
+                  </span>
+                  <span className="debrief-heat-key is-critical">
+                    <b />
+                    {ANALYSIS.strings.legendCritical}
+                  </span>
+                  <span className="debrief-heat-key is-farthest">
+                    <b />
+                    {ANALYSIS.strings.legendFarthest}
+                  </span>
+                </div>
+              </div>
+              <div className="debrief-report-text">
+                <ul className="debrief-findings">
+                  {data.analysis.findings.map((line, i) => (
+                    <li key={`${i}-${line}`}>{line}</li>
+                  ))}
+                </ul>
+                <p className="debrief-note">
+                  {ANALYSIS.strings.note} {ANALYSIS.strings.cellsNote}
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* ---- actions ---------------------------------------------------- */}
         <div className="debrief-actions">

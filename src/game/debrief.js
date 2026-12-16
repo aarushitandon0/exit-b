@@ -4,7 +4,9 @@
 // Debrief.jsx. All weights, thresholds and strings live in DEBRIEF
 // (constants.js).
 
-import { DEBRIEF, LIFT, OUTSIDE, PLAYER, RESULT, ROUND } from './constants.js'
+import { ANALYSIS, DEBRIEF, LIFT, OUTSIDE, PLAYER, RESULT, ROUND } from './constants.js'
+import { analyzeBuilding } from './buildingAnalysis.js'
+import { exposureFromRunLog, marginScoreFraction } from './exposure.js'
 
 /** One-line reason shown on the result screen and the debrief top line. */
 export function reasonText(result) {
@@ -29,7 +31,6 @@ export function reasonText(result) {
 }
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v))
-const round1 = (v) => Math.round(v * 10) / 10
 const fmt1 = (v) => (Math.round(v * 10) / 10).toFixed(1)
 
 function mapHasCell(map, ch) {
@@ -328,19 +329,25 @@ export function buildDebrief({
   const routeRatio =
     bestLength !== null && actualLength > 0 ? Math.min(1, bestLength / actualLength) : 0
 
-  // ---- SPEED ---------------------------------------------------------------
+  // ---- EXPOSURE: dose, ASET vs RSET (mechanics 5) --------------------------
+  const exposure = exposureFromRunLog(runLog)
+  const margin = exposure.margin
+  const exposureSentence =
+    margin === null
+      ? ANALYSIS.exposure.noRset
+      : margin > 0
+        ? ANALYSIS.exposure.marginPositive(fmt1(margin))
+        : margin < 0
+          ? ANALYSIS.exposure.marginNegative(fmt1(-margin))
+          : ANALYSIS.exposure.marginZero
+  exposure.sentence = exposureSentence
+
+  // ---- SPEED (the margin: ASET - RSET) -------------------------------------
   const timeLeft = Math.min(ROUND.duration, Math.max(0, ROUND.duration - result.timeTaken))
   const neverMoved = ev.preMovementTime === null || ev.preMovementTime === undefined
   const preMove = neverMoved ? Math.max(0, result.timeTaken) : Math.max(0, ev.preMovementTime)
-  const speedRaw = won ? (timeLeft / ROUND.duration) * W.speed : 0
-  const stillPenalty = won
-    ? Math.min(
-        DEBRIEF.speed.maxStillPenalty,
-        preMove * DEBRIEF.speed.stillPenaltyPerSecond,
-        speedRaw,
-      )
-    : 0
-  const speedEarned = Math.max(0, speedRaw - stillPenalty)
+  const speedFraction = won ? marginScoreFraction(margin, exposure.aset) : 0
+  const speedEarned = speedFraction * W.speed
 
   // ---- BREATH --------------------------------------------------------------
   const breathFraction = clamp01(result.breathLeft)
@@ -366,13 +373,9 @@ export function buildDebrief({
   // ---- ESCAPED -------------------------------------------------------------
   const escapedEarned = won ? W.escaped : 0
 
-  const speedNote = won
-    ? S.scoreNotes.speedLeft(RESULT.stats.formatSeconds(timeLeft))
-    : S.scoreNotes.speedFailed
+  const speedNote = won ? exposureSentence : S.scoreNotes.speedFailed
   const showStill = preMove >= DEBRIEF.speed.showStillAbove
-  const speedSubnote = showStill
-    ? S.scoreNotes.stoodStill(fmt1(preMove), round1(stillPenalty))
-    : null
+  const speedSubnote = showStill ? ANALYSIS.exposure.stoodStill(fmt1(preMove)) : null
 
   const parts = [
     {
@@ -451,6 +454,11 @@ export function buildDebrief({
 
   const blockedExit = (map.exits ?? []).find((e) => e.id === blockedExitId) ?? null
 
+  // ---- BUILDING REPORT (mechanics 5): graph analysis + heat map data --------
+  const tAnalysis = performance.now()
+  const analysis = analyzeBuilding(map, { blocked: map.furniture?.blocked ?? null })
+  const analysisMs = performance.now() - tAnalysis
+
   return {
     map,
     seat: seat ? { x: seat.x, y: seat.y } : null,
@@ -514,6 +522,11 @@ export function buildDebrief({
     },
     helper: hasHelperInfo ? { present: Boolean(helper.present), sheltered: Boolean(helper.sheltered) } : null,
     rollCall: rollCall !== undefined ? rollCall : null,
+    // exposure dose: ASET vs RSET (mechanics 5)
+    exposure,
+    // building report: graph analysis findings + heat map data (mechanics 5)
+    analysis,
+    analysisMs,
     // timing for the "built in X ms" note (Game fills these in)
     buildMs: 0,
     astarMs: 0,

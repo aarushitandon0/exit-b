@@ -19,6 +19,7 @@ export function createRunLog() {
   const breath = new Float32Array(cap) // 0..1
   const exposure = new Float32Array(cap) // 0..1 smoke at eye height
   const fireDist = new Float32Array(cap) // metres to nearest burning cell
+  const dose = new Float32Array(cap) // accumulated exposure dose (mechanics 5)
 
   const maxDoorEvents = RESULT.recorder.maxDoorEvents
   // Fire / smoke growth timeline for the debrief replay (one record per cell,
@@ -50,6 +51,7 @@ export function createRunLog() {
     timeOfExit: null, // round elapsed seconds when the player reached an exit
     exitIdUsed: null, // id of the exit the player left by (string) or null
     timeToAssembly: null, // seconds from the exit to the assembly point
+    timeOfAssemblyClock: null, // mechanics 5: round elapsed seconds when the assembly point was reached (RSET)
     reEntered: false, // true if the player went back into the building after exiting
     // lift trap + belongings (mechanics 3)
     belongingsGrabbed: false, // true once the laptop and bag were grabbed
@@ -109,6 +111,7 @@ export function createRunLog() {
     events.timeOfExit = null
     events.exitIdUsed = null
     events.timeToAssembly = null
+    events.timeOfAssemblyClock = null
     events.reEntered = false
     events.belongingsGrabbed = false
     events.timeOfGrab = null
@@ -168,6 +171,7 @@ export function createRunLog() {
   }
   const assemblyReached = (time) => {
     events.timeToAssembly = events.timeOfExit === null ? time : time - events.timeOfExit
+    if (events.timeOfAssemblyClock === null) events.timeOfAssemblyClock = time
   }
   const markReEntered = () => {
     events.reEntered = true
@@ -268,6 +272,7 @@ export function createRunLog() {
     exposureValue,
     nearestFireDist,
     isMoving,
+    doseValue = 0,
   ) => {
     if (exposureValue > RESULT.recorder.smokeThreshold) {
       if (crouching) events.secondsCrouchedInSmoke += dt
@@ -292,6 +297,7 @@ export function createRunLog() {
         breath[count] = breathValue
         exposure[count] = exposureValue
         fireDist[count] = nearestFireDist
+        dose[count] = doseValue
         count += 1
       }
     }
@@ -325,7 +331,7 @@ export function createRunLog() {
     fireIgnited,
     smokeReached,
     events,
-    arrays: { time, x, z, stance, breath, exposure, fireDist },
+    arrays: { time, x, z, stance, breath, exposure, fireDist, dose },
     get count() {
       return count
     },

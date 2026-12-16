@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react'
-import { EDITOR, MAPREAD } from '../game/constants.js'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ANALYSIS, EDITOR, MAPREAD } from '../game/constants.js'
+import { analyzeBuilding } from '../game/buildingAnalysis.js'
+import HeatMap from '../game/HeatMap.jsx'
 import './picker.css'
 
 const E = EDITOR.colors
@@ -85,21 +87,82 @@ function SampleThumb({ map }) {
   )
 }
 
+/** Report preview: heat map + findings for one sample (mechanics 5). */
+function SampleReport({ sample, onBack }) {
+  const analysis = useMemo(() => analyzeBuilding(sample.map), [sample])
+  const info = S.cards[sample.id] ?? { name: sample.id, typeLabel: sample.map.buildingType ?? 'AUTO' }
+  const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
+  return (
+    <div className="pk-report">
+      <div className="pk-report-head">
+        <div>
+          <p className="pk-report-title">{ANALYSIS.strings.reportTitle}</p>
+          <p className="pk-report-name">
+            {info.name} <span>· {info.typeLabel}</span>
+          </p>
+        </div>
+        <button type="button" className="pk-close" onClick={onBack}>
+          {ANALYSIS.editor.back}
+        </button>
+      </div>
+      <div className="pk-report-body">
+        <div className="pk-report-map">
+          <HeatMap
+            map={sample.map}
+            analysis={analysis}
+            size={ANALYSIS.heat.width}
+            dpr={dpr}
+            className="heatmap-canvas pk-heatmap"
+          />
+          <div className="pk-report-legend" aria-hidden="true">
+            <span className="pk-heat-gradient">
+              <i>{ANALYSIS.strings.legendNear}</i>
+              <i>{ANALYSIS.strings.legendFar}</i>
+            </span>
+            <span className="pk-heat-key is-critical">
+              <b />
+              {ANALYSIS.strings.legendCritical}
+            </span>
+            <span className="pk-heat-key is-farthest">
+              <b />
+              {ANALYSIS.strings.legendFarthest}
+            </span>
+          </div>
+        </div>
+        <div className="pk-report-text">
+          <ul className="pk-findings">
+            {analysis.findings.map((line, i) => (
+              <li key={`${i}-${line}`}>{line}</li>
+            ))}
+          </ul>
+          <p className="pk-note">
+            {ANALYSIS.strings.note} {ANALYSIS.strings.cellsNote}
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /**
  * Small chooser for the three hand-made sample buildings: name, building type
  * and a tiny top-down thumbnail drawn from the map itself. Works offline.
+ * Each card also opens a REPORT preview (heat map + building findings).
  */
 export default function SamplePicker({ samples, onPick, onClose }) {
+  const [reportSample, setReportSample] = useState(null)
+
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        onClose?.()
+        if (reportSample) setReportSample(null)
+        else onClose?.()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  }, [onClose, reportSample])
 
   return (
     <div
@@ -126,24 +189,36 @@ export default function SamplePicker({ samples, onPick, onClose }) {
             {S.close}
           </button>
         </div>
-        <div className="pk-cards">
-          {samples.map((sample, i) => {
-            const info = S.cards[sample.id] ?? { name: sample.id, typeLabel: sample.map.buildingType ?? 'AUTO' }
-            return (
-              <button
-                key={sample.id}
-                type="button"
-                className="pk-card"
-                autoFocus={i === 0}
-                onClick={() => onPick?.(sample.map)}
-              >
-                <SampleThumb map={sample.map} />
-                <span className="pk-card-name">{info.name}</span>
-                <span className="pk-card-type">{info.typeLabel}</span>
-              </button>
-            )
-          })}
-        </div>
+        {reportSample ? (
+          <SampleReport sample={reportSample} onBack={() => setReportSample(null)} />
+        ) : (
+          <div className="pk-cards">
+            {samples.map((sample, i) => {
+              const info = S.cards[sample.id] ?? { name: sample.id, typeLabel: sample.map.buildingType ?? 'AUTO' }
+              return (
+                <div key={sample.id} className="pk-card">
+                  <button
+                    type="button"
+                    className="pk-card-main"
+                    autoFocus={i === 0}
+                    onClick={() => onPick?.(sample.map)}
+                  >
+                    <SampleThumb map={sample.map} />
+                    <span className="pk-card-name">{info.name}</span>
+                    <span className="pk-card-type">{info.typeLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pk-card-report"
+                    onClick={() => setReportSample(sample)}
+                  >
+                    {ANALYSIS.editor.reportButton}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
     </div>
   )

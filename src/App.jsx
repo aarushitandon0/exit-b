@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Landing from './landing/Landing.jsx'
 import ErrorBoundary from './game/ErrorBoundary.jsx'
-import { ABOUT, PERF } from './game/constants.js'
+import { ABOUT, ANALYSIS, PERF } from './game/constants.js'
 import { mapForSeat, nextSeatIndex, seatCount } from './maps/seats.js'
 import office1 from './maps/office1.json'
 import school1 from './maps/school1.json'
@@ -17,6 +17,17 @@ const Game = lazy(loadGame)
 const MapReader = lazy(loadReader)
 const About = lazy(loadAbout)
 
+/** Block mode from localStorage: 'usual' (default) or 'critical'. */
+function readBlockMode() {
+  try {
+    return window.localStorage.getItem(ANALYSIS.blockMode.storageKey) === ANALYSIS.blockMode.critical
+      ? ANALYSIS.blockMode.critical
+      : ANALYSIS.blockMode.usual
+  } catch {
+    return ANALYSIS.blockMode.usual
+  }
+}
+
 // The three hand-made sample buildings (names/types come from EDITOR.samples).
 const SAMPLES = [
   { id: 'office1', map: office1 },
@@ -31,6 +42,9 @@ export default function App() {
   const [seatIndex, setSeatIndex] = useState(0) // active seat on the current map
   const [gameKey, setGameKey] = useState(0) // bumps to remount Game on a new seat/round
   const [fading, setFading] = useState(false)
+  // Block mode (mechanics 5): which exit the drill blocks. Changing it remounts
+  // Game so the fire start, red X sign, assembly point and briefing rebuild.
+  const [blockMode, setBlockMode] = useState(readBlockMode)
   const timers = useRef([])
 
   useEffect(() => {
@@ -83,6 +97,21 @@ export default function App() {
     setGameKey((k) => k + 1)
   }, [map])
 
+  const changeBlockMode = useCallback(
+    (next) => {
+      const v = next === ANALYSIS.blockMode.critical ? ANALYSIS.blockMode.critical : ANALYSIS.blockMode.usual
+      if (v === blockMode) return
+      setBlockMode(v)
+      try {
+        window.localStorage.setItem(ANALYSIS.blockMode.storageKey, v)
+      } catch {
+        // storage can be unavailable (private mode); the mode still applies
+      }
+      setGameKey((k) => k + 1)
+    },
+    [blockMode],
+  )
+
   const playSample = useCallback((sampleMap) => startGame(sampleMap ?? office1), [startGame])
   const openUpload = useCallback(() => {
     loadReader().catch(() => {})
@@ -126,6 +155,8 @@ export default function App() {
               onAbout={() => openAbout('landing')}
               onPlaySample={() => playSample(office1)}
               onNextSeat={seatCount(map) > 1 ? playNextSeat : undefined}
+              blockMode={blockMode}
+              onBlockModeChange={changeBlockMode}
             />
           </ErrorBoundary>
         )}

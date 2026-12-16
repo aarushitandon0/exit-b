@@ -971,6 +971,49 @@ body {
   color: var(--res-briefing-line1);
 }
 
+.briefing-critical {
+  margin-top: 14px;
+  font-size: var(--res-floor-size);
+  letter-spacing: 0.2em;
+  color: var(--res-red);
+  animation: briefing-in var(--res-briefing-fade) ease forwards;
+  animation-delay: var(--res-briefing-floor-delay);
+}
+
+.briefing-block-note {
+  margin-top: 8px;
+  font-size: var(--res-hint-size);
+  letter-spacing: 0.2em;
+  color: var(--res-briefing-hint);
+}
+
+.briefing-block-toggle {
+  margin-top: 18px;
+  padding: 8px 14px;
+  font-family: inherit;
+  font-size: var(--res-hint-size);
+  letter-spacing: 0.18em;
+  color: var(--res-briefing-line1);
+  background: transparent;
+  border: 1px solid var(--res-briefing-hint);
+  cursor: pointer;
+  animation: briefing-in var(--res-briefing-fade) ease forwards;
+  animation-delay: var(--res-briefing-floor-delay);
+}
+
+.briefing-block-toggle:hover,
+.briefing-block-toggle:focus-visible {
+  outline: none;
+  border-color: var(--res-red);
+  color: var(--res-red);
+}
+
+.briefing-block-toggle.is-on {
+  border-color: var(--res-red);
+  color: var(--res-red);
+  background: rgba(255, 59, 59, 0.12);
+}
+
 .briefing-skip {
   position: absolute;
   left: 50%;
@@ -2353,6 +2396,196 @@ body {
   line-height: 1.1;
 }
 
+/* ---- exposure: time you needed vs time you had (mechanics 5) ------------- */
+.debrief-aset-bar {
+  position: relative;
+  height: 18px;
+  margin: 4px 0 18px;
+  background: var(--db-bar-track);
+  border: 1px solid var(--db-hairline);
+}
+
+.debrief-aset-safe {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--db-green-bg);
+  border-right: 1px solid var(--db-green-dim);
+}
+
+.debrief-aset-over {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(255, 59, 59, 0.28);
+  border-right: 1px solid var(--db-red);
+}
+
+.debrief-aset-mark {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  transform: translateX(-1px);
+}
+
+.debrief-aset-mark.is-aset {
+  background: var(--db-amber);
+}
+
+.debrief-aset-mark.is-rset {
+  background: var(--db-steel);
+}
+
+.debrief-aset-mark i {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  transform: translateX(-50%);
+  padding-top: 2px;
+  font-style: normal;
+  font-size: var(--db-small-size);
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+}
+
+.debrief-aset-mark.is-aset i {
+  color: var(--db-amber);
+}
+
+.debrief-aset-mark.is-rset i {
+  color: var(--db-steel);
+}
+
+.debrief-aset-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  font-size: var(--db-body-size);
+  letter-spacing: 0.06em;
+  color: var(--db-steel-dim);
+}
+
+.debrief-aset-stats b {
+  color: var(--db-steel);
+  font-weight: 500;
+}
+
+.debrief-aset-stats .is-good b {
+  color: var(--db-green);
+}
+
+.debrief-aset-stats .is-bad b {
+  color: var(--db-red);
+}
+
+.debrief-aset-sentence {
+  margin: 10px 0 4px;
+  font-size: var(--db-body-size);
+  line-height: 1.5;
+  color: var(--db-steel);
+}
+
+.debrief-aset-sentence.is-bad {
+  color: var(--db-red);
+}
+
+.debrief-aset-failure,
+.debrief-note {
+  margin: 4px 0 0;
+  font-size: var(--db-small-size);
+  letter-spacing: 0.06em;
+  color: var(--db-steel-dim);
+}
+
+/* ---- building report: findings + heat map (mechanics 5) ------------------ */
+.debrief-report-grid {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.debrief-report-map {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 340px);
+}
+
+.debrief-heatmap {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 3px;
+}
+
+.debrief-report-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: var(--db-small-size);
+  letter-spacing: 0.14em;
+  color: var(--db-steel-dim);
+}
+
+.debrief-heat-gradient {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 120px;
+}
+
+.debrief-heat-gradient::before {
+  content: '';
+  display: block;
+  height: 6px;
+  background: linear-gradient(90deg, #8fb3c7, #c9a85a, #ffb020);
+}
+
+.debrief-heat-gradient i {
+  font-style: normal;
+  font-size: 8px;
+}
+
+.debrief-heat-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.debrief-heat-key b {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+}
+
+.debrief-heat-key.is-critical b {
+  border: 2px solid #ff3b3b;
+}
+
+.debrief-heat-key.is-farthest b {
+  border-radius: 50%;
+  border: 1.5px solid #ff6a1a;
+}
+
+.debrief-findings {
+  margin: 0;
+  padding: 0 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--db-body-size);
+  line-height: 1.5;
+  color: var(--db-steel);
+}
+
+.debrief-findings li::marker {
+  color: var(--db-green);
+}
+
 .debrief-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2431,6 +2664,9 @@ body {
   }
   .debrief-building-list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .debrief-report-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

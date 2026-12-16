@@ -292,7 +292,7 @@ sequenceDiagram
   G->>G: bump check · grab hold fast-forward · lift trigger
   G->>SIM: fire.step(dt) · smoke.step(dt) · doors.update(dt) · round.update(dt) · npcs.update(dt)
   G->>LOG: runLog.update(dt, x, z, stance, breath, exposure, fireDist, moving)
-  G->>UI: write hud state (10 Hz team sync; prompt on change)
+  G->>UI: write hud state (10 Hz team sync, prompt on change)
   G->>G: camera · env · fire/smoke/NPC/outside/refuge visuals · audio.update
   G->>R: smoke depth prepass → post.render() or renderer.render()
 ```

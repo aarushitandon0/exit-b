@@ -306,9 +306,17 @@ test('debrief: good winning round scores high; checklist all DONE except N/A lif
   assert.equal(d.parts.find((p) => p.id === 'route').earned, 15)
   assert.equal(d.parts.find((p) => p.id === 'breath').earned, 10)
   assert.equal(d.parts.find((p) => p.id === 'safety').earned, 15)
-  // speed: 40 s left -> 13.33, minus 1.2 s * 0.5 = 0.6
+  // speed is the ASET/RSET margin (mechanics 5): the dose never reaches the
+  // ASET threshold, so ASET = the 60 s round limit; RSET = 6.0 s at assembly;
+  // margin 54 s >= 0.5 * 60 -> full 20 points (previously time left minus the
+  // still penalty; the STOOD STILL line is now information only).
   const speed = d.parts.find((p) => p.id === 'speed')
-  assert.ok(Math.abs(speed.earned - ((40 / ROUND.duration) * 20 - 0.6)) < 1e-6)
+  assert.equal(speed.earned, 20)
+  assert.equal(d.exposure.aset, ROUND.duration)
+  assert.equal(d.exposure.rset, 6.0)
+  assert.ok(Math.abs(d.exposure.margin - 54) < 1e-6)
+  assert.equal(d.exposure.sentence, 'You escaped 54.0 s before conditions became dangerous.')
+  assert.equal(speed.note, d.exposure.sentence)
   assert.ok(d.total >= 90 && d.total <= 100, `total ${d.total}`)
   assert.equal(d.npc.summary, '3 of 4 coworkers reached safety')
   assert.equal(d.reason, 'You reached the assembly point.')
@@ -505,13 +513,15 @@ test('debrief: checklist N/A vs MISSED edge cases from synthetic recorder data',
   assert.equal(openItems.find((c) => c.id === 'crowd').status, 'na')
 })
 
-test('debrief: pre-movement still penalty is shown and reduces SPEED', () => {
+test('debrief: STOOD STILL line is information only; SPEED comes from the ASET/RSET margin', () => {
   const assembly = placeAssemblyPoint(OPEN, { blockedExitId: 'B' })
   const route = findBestRoute(OPEN, { from: OPEN.youAreHere, blockedExitId: 'B', assembly })
   const rl = createRunLog()
   rl.startAlarm(0)
   rl.update(0.01, 8, 1.5, 1.5, false, 1, 0, 99, true) // stood still 8 s
   feed(rl, samplesAlong(route, 8.25))
+  rl.exitReached(28, 'A')
+  rl.assemblyReached(30)
   const d = buildDebrief({
     map: OPEN,
     blockedExitId: 'B',
@@ -530,9 +540,11 @@ test('debrief: pre-movement still penalty is shown and reduces SPEED', () => {
     npcTotal: 0,
   })
   const speed = d.parts.find((p) => p.id === 'speed')
-  const raw = ((ROUND.duration - 30) / ROUND.duration) * 20
-  assert.ok(Math.abs(speed.earned - (raw - 4)) < 1e-6, '8 s * 0.5 = 4 pts penalty')
-  assert.match(speed.subnote, /STOOD STILL FOR 8\.0 s/)
+  // mechanics 5: no dose -> ASET 60 s, RSET 30.0 s, margin 30 s = 0.5 * ASET -> full 20
+  assert.equal(speed.earned, 20)
+  assert.equal(speed.subnote, 'STOOD STILL FOR 8.0 s', 'no points deducted any more')
+  assert.equal(d.exposure.aset, ROUND.duration)
+  assert.equal(d.exposure.rset, 30)
   assert.equal(d.checklist.find((c) => c.id === 'move').status, 'missed')
 })
 
