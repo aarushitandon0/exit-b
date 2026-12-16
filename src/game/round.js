@@ -5,9 +5,13 @@ import { CROUCH, ROUND } from './constants.js'
 
 /**
  * status is 'playing' until the round ends:
- *   'won'  — the player reached an exit
- *   'lost' — burned, out of breath, or out of time
- * endReason (read-only) says why: 'reached-exit' | 'burned' | 'no-breath' | 'time-up'.
+ *   'won'  — the player reached the assembly point outside
+ *   'lost' — burned, out of breath, out of time, or re-entered the building
+ * phase is 'inside' until the player reaches an exit, then 'outside' (the
+ * timer keeps running and the assembly point is the goal). Reaching an exit no
+ * longer wins by itself.
+ * endReason (read-only) says why: 'reached-assembly' | 're-entered' | 'burned' |
+ * 'no-breath' | 'time-up' (plus the legacy 'reached-exit' kept for old callers).
  */
 export class Round {
   constructor() {
@@ -19,6 +23,7 @@ export class Round {
     this.breath = 1.0
     this.status = 'playing'
     this.endReason = null
+    this.phase = 'inside' // 'inside' | 'outside'
   }
 
   get elapsed() {
@@ -60,11 +65,29 @@ export class Round {
     }
   }
 
-  /** Call when the player stands in an exit cell. */
+  /**
+   * Call when the player stands in an exit cell. Starts the outside phase;
+   * the round keeps playing until the assembly point (or a failure).
+   */
   reachExit() {
-    if (this.status === 'playing') {
+    if (this.status === 'playing' && this.phase === 'inside') {
+      this.phase = 'outside'
+    }
+  }
+
+  /** Call when the player walks into the assembly-point radius while outside. */
+  reachAssembly() {
+    if (this.status === 'playing' && this.phase === 'outside') {
       this.status = 'won'
-      this.endReason = 'reached-exit'
+      this.endReason = 'reached-assembly'
+    }
+  }
+
+  /** Call when the player steps back onto an exit or into the building after exiting. */
+  reenter() {
+    if (this.status === 'playing' && this.phase === 'outside') {
+      this.status = 'lost'
+      this.endReason = 're-entered'
     }
   }
 }

@@ -10,16 +10,22 @@ import { createSmokeVisuals } from './smokeVisuals.js'
 import { createFireVisuals } from './fireVisuals.js'
 import { Round } from './round.js'
 import { createRunLog } from './runLog.js'
+import { createDoors, doorSideCells, findDoorInFront } from './doors.js'
+import { createOutsideVisuals } from './outsideVisuals.js'
+import { isOutdoorWalkable, placeAssemblyPoint } from './outside.js'
+import { clearInteraction, setInteraction } from './hudStore.js'
 import Hud from './Hud.jsx'
 import { Briefing, ResultScreen } from './EndScreens.jsx'
 import {
   COLORS,
   CROUCH,
+  DOORS,
   EDITOR,
   FIRE,
   HUD,
   LIGHT,
   LOOK,
+  OUTSIDE,
   PLAYER,
   RESULT,
   ROUND,
@@ -68,6 +74,8 @@ export default function Game({ map, onExit, onNextSeat }) {
   const hudStateRef = useRef({})
   // Warm irritation tint when the player's eyes are inside the smoke layer.
   const irritationRef = useRef(null)
+  // Brief warm/cool screen tint after feeling a door.
+  const doorTintRef = useRef(null)
   // Briefing overlay (round start) and result overlay (round end). Rare state
   // changes only — the game loop never re-renders React per frame.
   const [briefing, setBriefing] = useState(true)
@@ -140,9 +148,23 @@ export default function Game({ map, onExit, onNextSeat }) {
       console.warn('[Exit B] no reachable exit found from youAreHere')
     }
 
+    // Assembly point: placed at runtime, deterministically from the map, on the
+    // outdoor side away from the blocked usual exit (never stored in map JSON).
+    const assembly = placeAssemblyPoint(map, { blockedExitId: usualExit?.id ?? null })
+    console.log(
+      `[Exit B] assembly point: (${assembly.x}, ${assembly.y}) on the ${assembly.side} side, ` +
+        `${assembly.distanceFromEdge.toFixed(1)} cells from the building edge`,
+    )
+
     const world = buildWorld(scene, map, { usualExitId: usualExit?.id, renderer })
     const usualExitMark = world.usualExitMark
     const env = world.env
+
+    // Outdoor margin, night sky, street lights and assembly point visuals.
+    // Street lights join the existing fixed light pool (no new real lights).
+    const outside = createOutsideVisuals(scene, map, { assembly, renderer, textures: world.textures })
+    env.addFixtures(outside.fixtures)
+    const outsideOpt = { margin: OUTSIDE.margin }
 
     // auto-furnisher props (blocked cells already applied to collision/BFS)
     buildFurniture(scene, map, furnish, world.textures)
@@ -198,6 +220,10 @@ export default function Game({ map, onExit, onNextSeat }) {
     let touchedFireLogged = false
     let logTimer = 0
     let roundId = 1 // bumps on restart so the HUD clears its fog of war
+    // outdoor / stay-out state
+    let triggerExit = null // the exit cell that started the outside phase
+    let steppedOutdoor = false // true once the player has stood in the outdoor margin
+    let outdoorAmount = 0 // 0 = inside, 1 = outdoors (smoothed for fog)
 
     // ---- briefing / result / run recorder ---------------------------------
     // Read-only recorder for the later debrief (no UI reads it except stats).
@@ -217,11 +243,51 @@ export default function Game({ map, onExit, onNextSeat }) {
       runLog.startAlarm(0)
     }
 
+    // ---- doors (runtime state from the map's D cells) ---------------------
+    const doors = createDoors(map, map.youAreHere)
+    const doorTintEl = doorTintRef.current
+
     // ---- simulations ------------------------------------------------------
-    let sim = createFireSim(map, { usualExit })
+    let sim = createFireSim(map, { usualExit, doors })
     const smoke = createSmokeSim(map)
+    smoke.setDoors(doors)
     const round = new Round()
     roundRef.current = round
+
+    // Door leaf swing: update only the instance matrix of doors whose
+    // openAmount changed (no per-door meshes).
+    const syncDoorLeaves = (force = false) => {
+      for (const door of doors.doors) {
+        if (force || door.appliedAmount !== door.openAmount) {
+          door.appliedAmount = door.openAmount
+          world.doorLeaves.setOpen(door.key, door.openAmount)
+        }
+      }
+    }
+    syncDoorLeaves(true)
+
+    // One shared light for the orange flash when a hot door is opened.
+    const doorFlashLight = new THREE.PointLight(
+      DOORS.colors.flash,
+      0,
+      DOORS.hotOpen.flashDistance,
+      2,
+    )
+    doorFlashLight.visible = false
+    scene.add(doorFlashLight)
+    let doorFlashTime = 0
+
+    // Door interaction state
+    let lookedDoor = null // door nearest the crosshair this frame
+    let feeling = null // { door, elapsed } while F is testing a door
+    let doorTint = { color: DOORS.colors.tintCool, time: 0, duration: 1 }
+    let lastPromptKey = ''
+    const doorReadingObj = { text: '', tone: 'testing' }
+    const TINT_BY_READING = {
+      cool: DOORS.colors.tintCool,
+      warm: DOORS.colors.tintWarm,
+      hot: DOORS.colors.tintHot,
+    }
 
     // ---- fire visuals (read sim state, never write it) ---------------------
     const fireVisuals = createFireVisuals(scene, renderer)
@@ -251,14 +317,29 @@ export default function Game({ map, onExit, onNextSeat }) {
     const resetRound = () => {
       Object.assign(player, spawn, { speed: 0, turnVel: 0, bobPhase: 0 })
       keys.clear()
-      sim = createFireSim(map, { usualExit })
+      sim = createFireSim(map, { usualExit, doors })
       smoke.reset()
+      doors.reset()
+      syncDoorLeaves(true)
+      feeling = null
+      lookedDoor = null
+      doorTint.time = 0
+      doorFlashTime = 0
+      doorFlashLight.visible = false
+      doorFlashLight.intensity = 0
+      lastPromptKey = ''
+      clearInteraction()
+      if (doorTintEl) doorTintEl.style.opacity = '0'
       round.reset()
       crouchAmount = 0
       touchedFireLogged = false
       logTimer = 0
       roundId += 1
       reachedExitId = null
+      triggerExit = null
+      steppedOutdoor = false
+      outdoorAmount = 0
+      outside.reset()
       runLog.reset()
       // every new round (first start, Restart, Play again, R) opens on the briefing
       resultActive = false
@@ -353,6 +434,54 @@ export default function Game({ map, onExit, onNextSeat }) {
         return
       }
       if (pausedRef.current) return
+      if (e.code === 'KeyF') {
+        // FEEL DOOR (closed doors only): starts the short hand-on-door test
+        e.preventDefault()
+        if (e.repeat) return
+        if (lookedDoor && lookedDoor.state === 'closed' && !feeling) {
+          feeling = { door: lookedDoor, elapsed: 0 }
+        }
+        return
+      }
+      if (e.code === 'KeyE') {
+        // OPEN DOOR / CLOSE DOOR on the door in front of the player
+        e.preventDefault()
+        if (e.repeat) return
+        const door = lookedDoor
+        if (!door) return
+        if (door.state === 'closed') {
+          const wasHot = door.hot
+          if (doors.open(door)) {
+            runLog.doorOpened(round.elapsed, wasHot)
+            if (wasHot) {
+              // smoke bursts into the player's side (nearest side cells)
+              const sides = doorSideCells(map, door.x, door.y)
+              let near = null
+              let nearD = Infinity
+              for (const s of sides) {
+                const d = (s.x + 0.5 - player.x) ** 2 + (s.y + 0.5 - player.z) ** 2
+                if (d < nearD) {
+                  nearD = d
+                  near = s
+                }
+              }
+              if (near) smoke.addBurst(near.x, near.y, DOORS.hotOpen.burstAmount)
+              smoke.addBurst(Math.floor(player.x), Math.floor(player.z), DOORS.hotOpen.burstPlayerAmount)
+              // orange flash through the gap
+              doorFlashTime = DOORS.hotOpen.flashSeconds
+              doorFlashLight.position.set(door.x + 0.5, 1.35, door.y + 0.5)
+              doorFlashLight.intensity = DOORS.hotOpen.flashIntensity
+              doorFlashLight.visible = true
+              // short cough jitter
+              coughTime = DOORS.hotOpen.coughSeconds
+            }
+          }
+        } else if (doors.canClose(door, player.x, player.z, PLAYER.radius)) {
+          const behind = doors.passedRecently(door, round.elapsed)
+          if (doors.close(door) && behind) runLog.doorClosedBehind(round.elapsed)
+        }
+        return
+      }
       if (e.code === 'KeyG') {
         // cycle quality preset: high -> medium -> low -> high
         e.preventDefault()
@@ -502,9 +631,22 @@ export default function Game({ map, onExit, onNextSeat }) {
         fwdZ * player.speed * dt,
         PLAYER.radius,
         furnish.blocked,
+        doors.closedMask,
+        outsideOpt,
       )
       player.x = moved.x
       player.z = moved.z
+
+      const cellX = Math.floor(player.x)
+      const cellY = Math.floor(player.z)
+      const inBuilding = cellX >= 0 && cellY >= 0 && cellX < map.width && cellY < map.height
+      const onExitCell = inBuilding && map.cells[cellY][cellX] === 'E'
+      const outdoorCell = isOutdoorWalkable(map, cellX, cellY)
+
+      // doors: swing animation, hot re-check (~1 Hz), pass-through tracking
+      doors.update(dt, { fire: sim, smoke, playerX: player.x, playerZ: player.z })
+      doors.notePlayer(player.x, player.z, round.elapsed)
+      syncDoorLeaves()
 
       // fire spreads on its own clock
       sim.step(dt)
@@ -524,13 +666,58 @@ export default function Game({ map, onExit, onNextSeat }) {
 
       round.update(dt, { smoke: smokeExposure, crouching: crouchAmount > 0.5, burned: onFire })
 
-      if (map.cells[Math.floor(player.z)]?.[Math.floor(player.x)] === 'E') {
-        const exit = map.exits?.find(
-          (ex) => ex.x === Math.floor(player.x) && ex.y === Math.floor(player.z),
-        )
-        reachedExitId = exit?.id ?? null
-        round.reachExit()
+      // ---- exit → outside phase → assembly point / stay-out rule ----------
+      let stayOutWarning = false
+      if (round.status === 'playing') {
+        if (round.phase === 'inside') {
+          if (onExitCell) {
+            const exit = map.exits?.find((ex) => ex.x === cellX && ex.y === cellY)
+            reachedExitId = exit?.id ?? null
+            triggerExit = { x: cellX, y: cellY }
+            steppedOutdoor = false
+            round.reachExit()
+            runLog.exitReached(round.elapsed, reachedExitId)
+          }
+        } else if (round.phase === 'outside') {
+          const onTriggerDoorway =
+            triggerExit !== null &&
+            !steppedOutdoor &&
+            cellX === triggerExit.x &&
+            cellY === triggerExit.y
+          if (onTriggerDoorway) {
+            // still standing in the doorway that started the outside phase
+          } else if (outdoorCell) {
+            steppedOutdoor = true
+          } else if (inBuilding) {
+            // stepped back onto an exit cell or into the building interior
+            round.reenter()
+            runLog.markReEntered()
+          }
+          if (round.status === 'playing') {
+            const adx = player.x - assembly.worldX
+            const adz = player.z - assembly.worldZ
+            const ar = OUTSIDE.assembly.radius
+            if (adx * adx + adz * adz <= ar * ar) {
+              round.reachAssembly()
+              runLog.assemblyReached(round.elapsed)
+            }
+          }
+          // warning when close to an exit from outside
+          if (round.status === 'playing' && steppedOutdoor) {
+            let nearest = Infinity
+            for (const ex of map.exits ?? []) {
+              const dx = ex.x + 0.5 - player.x
+              const dz = ex.y + 0.5 - player.z
+              const d = Math.sqrt(dx * dx + dz * dz)
+              if (d < nearest) nearest = d
+            }
+            stayOutWarning = nearest <= OUTSIDE.stayOut.warnDistance
+          }
+        }
       }
+
+      // smooth "how outdoors are we" for the faint outdoor night fog
+      outdoorAmount += ((outdoorCell ? 1 : 0) - outdoorAmount) * (1 - Math.exp(-4 * dt))
 
       // REAL mode: the map overlay closes itself once the live map window ends
       if (
@@ -575,6 +762,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       // the last frame (the HUD status line keeps its ESCAPED / FAILED text)
       if (round.status !== 'playing' && !resultActive) {
         resultActive = true
+        clearInteraction()
+        lastPromptKey = ''
         setMapOpenBoth(false)
         setPausedBoth(false)
         setResult({
@@ -600,6 +789,10 @@ export default function Game({ map, onExit, onNextSeat }) {
       hud.usualExit = usualExit
       hud.roundId = roundId
       hud.fireNear = fireNear
+      hud.doors = doors
+      hud.lookedDoor = lookedDoor
+      hud.assembly = assembly
+      hud.stayOutWarning = stayOutWarning
 
       logTimer += dt
       if (logTimer >= ROUND.logInterval) {
@@ -615,8 +808,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       // only a small base fog plus a little extra haze at head height; the
       // smoke volume itself is drawn by smokeVisuals. Crouching under the layer
       // drops exposure to ~0, so the air clears and distant geometry returns.
-      const fogTarget =
-        SMOKE_VIS.fog.baseDensity + smokeExposure * SMOKE_VIS.fog.exposureDensity
+      const indoorFog = SMOKE_VIS.fog.baseDensity + smokeExposure * SMOKE_VIS.fog.exposureDensity
+      const fogTarget = indoorFog + (OUTSIDE.fog.density - indoorFog) * outdoorAmount
       scene.fog.density +=
         (fogTarget - scene.fog.density) * (1 - Math.exp(-SMOKE_VIS.fog.smoothing * dt))
       scene.fog.color.copy(clearColor).lerp(hazeColor, smokeExposure)
@@ -645,6 +838,85 @@ export default function Game({ map, onExit, onNextSeat }) {
       // hook for a muffled audio filter later — no sound is played here
       audioHook.set(clamp01((smokeExposure - 0.1) / 0.9) * FEEL.muffleFull)
 
+      // ---- doors: look-at, feel test, prompt, reading, tint, flash ---------
+      const looked = findDoorInFront(doors, player.x, player.z, player.yaw)
+      lookedDoor = looked
+      if (feeling) {
+        if (feeling.door !== looked || feeling.door.state !== 'closed') {
+          feeling = null // looked away or door changed mid-test
+        } else {
+          feeling.elapsed += dt
+          if (feeling.elapsed >= DOORS.feel.duration) {
+            const door = feeling.door
+            door.feltByPlayer = true
+            const r = doors.readingFor(door)
+            doorTint = {
+              color: TINT_BY_READING[r],
+              time: DOORS.feel.tintSeconds,
+              duration: DOORS.feel.tintSeconds,
+            }
+            runLog.doorFelt(round.elapsed)
+            feeling = null
+          }
+        }
+      }
+      const leanP = feeling ? Math.min(1, feeling.elapsed / DOORS.feel.duration) : 0
+      const lean = feeling ? Math.sin(leanP * Math.PI) : 0
+
+      // thermal reading line: TESTING while feeling; result stays visible
+      // while looking at a door that has been felt
+      let reading = null
+      if (feeling) {
+        doorReadingObj.text = DOORS.strings.testing
+        doorReadingObj.tone = 'testing'
+        reading = doorReadingObj
+      } else if (looked && looked.state === 'closed' && looked.feltByPlayer) {
+        const r = doors.readingFor(looked)
+        doorReadingObj.text = DOORS.strings[r]
+        doorReadingObj.tone = r
+        reading = doorReadingObj
+      }
+      hudStateRef.current.doorReading = reading
+
+      // interaction prompt (only touch the store when the prompt changes)
+      let promptKey = ''
+      let prompt = null
+      if (looked) {
+        if (looked.state === 'closed') {
+          prompt = !looked.feltByPlayer
+            ? { key: DOORS.keys.feel, label: DOORS.strings.feelDoor }
+            : { key: DOORS.keys.open, label: DOORS.strings.openDoor }
+        } else {
+          prompt = { key: DOORS.keys.open, label: DOORS.strings.closeDoor }
+        }
+        promptKey = `${prompt.key}|${prompt.label}`
+      }
+      if (promptKey !== lastPromptKey) {
+        lastPromptKey = promptKey
+        if (prompt) setInteraction(prompt)
+        else clearInteraction()
+      }
+
+      // brief warm/cool screen tint after the result
+      if (doorTintEl) {
+        if (doorTint.time > 0) {
+          doorTint.time = Math.max(0, doorTint.time - dt)
+          const a = (doorTint.time / doorTint.duration) * DOORS.feel.tintOpacity
+          doorTintEl.style.background = doorTint.color
+          doorTintEl.style.opacity = a.toFixed(3)
+        } else if (doorTintEl.style.opacity !== '0') {
+          doorTintEl.style.opacity = '0'
+        }
+      }
+
+      // orange flash through the gap after a hot door is opened
+      if (doorFlashTime > 0) {
+        doorFlashTime = Math.max(0, doorFlashTime - dt)
+        doorFlashLight.intensity =
+          DOORS.hotOpen.flashIntensity * (doorFlashTime / DOORS.hotOpen.flashSeconds)
+        if (doorFlashTime <= 0) doorFlashLight.visible = false
+      }
+
       // subtle head-bob, scaled by how fast we are actually walking
       const speedRatio = Math.min(1, Math.abs(player.speed) / PLAYER.speed)
       player.bobPhase += Math.abs(player.speed) * dt * PLAYER.bobFrequency
@@ -654,7 +926,11 @@ export default function Game({ map, onExit, onNextSeat }) {
       const eyeY = eyeHeight
 
       camera.position.set(player.x, eyeY + bob, player.z)
-      camera.rotation.set(player.pitch + coughPitch, player.yaw + coughYaw, 0)
+      camera.rotation.set(
+        player.pitch + coughPitch + lean * DOORS.feel.leanPitch,
+        player.yaw + coughYaw,
+        lean * DOORS.feel.leanRoll,
+      )
 
       playerLight.position.set(player.x, eyeY + 0.4 + bob * 0.5, player.z)
 
@@ -701,6 +977,9 @@ export default function Game({ map, onExit, onNextSeat }) {
         usualExitMark.haloMat.opacity = 0.18 * flick
         usualExitMark.glow.intensity = LIGHT.exitGlow * flick
       }
+
+      // outdoor margin: exterior fire glow on the building, assembly ring pulse
+      outside.update(dt, t, { burning: sim.burning, player, outdoorAmount })
 
       // volumetric smoke: puffs (Medium/Low) or the density grid + lights (High)
       smokeVisuals.update(dt, t, camera, smoke, sim.burning, env.fixtures, fireLight)
@@ -776,6 +1055,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
       fireVisuals.dispose()
       smokeVisuals.dispose()
+      outside.dispose()
       audioHook.set(0)
       post?.dispose()
       scene.traverse((obj) => {
@@ -806,6 +1086,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       <div className="vignette-narrow" aria-hidden="true" />
       <div className="vignette-fire" aria-hidden="true" />
       <div className="smoke-irritation" ref={irritationRef} aria-hidden="true" />
+      <div className="door-tint" ref={doorTintRef} aria-hidden="true" />
       <Hud
         map={map}
         stateRef={hudStateRef}

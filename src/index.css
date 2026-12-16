@@ -139,6 +139,16 @@ body {
   );
 }
 
+/* brief warm/cool screen tint after feeling a door (colour + opacity driven
+   per frame from DOORS in constants.js via Game.jsx) */
+.door-tint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: soft-light;
+}
+
 /* ---------------------------------------------------------------------------
    In-game HUD. Every colour, size and threshold comes from HUD in
    constants.js and arrives here as a custom property. Flat 1 px lines, corner
@@ -260,6 +270,25 @@ body {
   48% {
     opacity: 0.55;
   }
+}
+
+.hud-door-reading {
+  font-size: var(--hud-status-size);
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  min-height: 1.2em;
+  color: var(--hud-steel);
+}
+
+.hud-stayout {
+  font-size: var(--hud-status-size);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  min-height: 1.2em;
+  color: var(--hud-stayout);
+  animation: hud-flicker var(--hud-status-flicker) linear infinite;
 }
 
 .hud-floor {

@@ -5,7 +5,7 @@
 // offscreen canvas. The dynamic layer (smoke, fire, fog of war, exits, player)
 // is cheap: a few rects per cell plus a handful of shapes, redrawn ~10 Hz.
 
-import { HUD } from './constants.js'
+import { DOORS, HUD, OUTSIDE } from './constants.js'
 
 const WALKABLE = new Set(['.', 'D', 'E', 'L', 'S'])
 const TAU = Math.PI * 2
@@ -24,28 +24,55 @@ export function hexToRgba(hex, alpha) {
 const clamp01 = (v) => Math.min(1, Math.max(0, v))
 
 /** Fit the whole grid inside the canvas, letterboxed, and return the mapping. */
-export function fitMap(map, width, height) {
+export function fitMap(map, width, height, margin = 0) {
   const inset = HUD.map.inset
+  const cols = map.width + margin * 2
+  const rows = map.height + margin * 2
   const cell = Math.min(
-    (width - inset * 2) / map.width,
-    (height - inset * 2) / map.height,
+    (width - inset * 2) / cols,
+    (height - inset * 2) / rows,
   )
   return {
     width,
     height,
     cell,
-    offsetX: (width - cell * map.width) / 2,
-    offsetY: (height - cell * map.height) / 2,
+    originX: -margin, // cell coordinate at the left / top edge of the view
+    originY: -margin,
+    offsetX: (width - cell * cols) / 2,
+    offsetY: (height - cell * rows) / 2,
   }
 }
 
+// Map cell coordinates -> canvas pixels (handles the outdoor margin origin).
+const vx = (view, x) => view.offsetX + (x - (view.originX ?? 0)) * view.cell
+const vy = (view, y) => view.offsetY + (y - (view.originY ?? 0)) * view.cell
+
 function drawStatic(ctx, map, view) {
   const M = HUD.map
-  const { cell, offsetX, offsetY } = view
+  const { cell } = view
 
   ctx.clearRect(0, 0, view.width, view.height)
   ctx.fillStyle = M.backing
   ctx.fillRect(0, 0, view.width, view.height)
+
+  // outdoor margin (only in the expanded layer shown once the player is out):
+  // dim grass, a pavement apron around the building and the fence ring
+  const margin = -view.originX
+  if (margin > 0) {
+    const x0 = vx(view, -margin)
+    const y0 = vy(view, -margin)
+    const x1 = vx(view, map.width + margin)
+    const y1 = vy(view, map.height + margin)
+    ctx.fillStyle = OUTSIDE.colors.minimapGrass
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+    const pw = OUTSIDE.ground.pavementWidth
+    ctx.fillStyle = OUTSIDE.colors.minimapPavement
+    ctx.fillRect(vx(view, -pw), vy(view, -pw), (map.width + pw * 2) * cell, (map.height + pw * 2) * cell)
+    // fence ring: thin stroke along the outer boundary cells
+    ctx.strokeStyle = OUTSIDE.colors.minimapFence
+    ctx.lineWidth = Math.max(1, cell * 0.5)
+    ctx.strokeRect(x0 + cell * 0.5, y0 + cell * 0.5, x1 - x0 - cell, y1 - y0 - cell)
+  }
 
   // floors and doors
   for (let y = 0; y < map.height; y++) {
@@ -53,29 +80,29 @@ function drawStatic(ctx, map, view) {
     for (let x = 0; x < map.width; x++) {
       const ch = row[x]
       if (!WALKABLE.has(ch)) continue
-      const px = offsetX + x * cell
-      const py = offsetY + y * cell
+      const px = vx(view, x)
+      const py = vy(view, y)
       ctx.fillStyle = ch === 'D' ? M.doorColor : M.floorColor
       ctx.fillRect(px, py, cell, cell)
     }
   }
 
-  // thin grid over the whole plan
+  // thin grid over the building plan
   ctx.lineWidth = 0.5
   for (let x = 0; x <= map.width; x++) {
     ctx.strokeStyle = x % M.gridMajorEvery === 0 ? M.gridMajorColor : M.gridColor
-    const px = Math.round(offsetX + x * cell) + 0.5
+    const px = Math.round(vx(view, x)) + 0.5
     ctx.beginPath()
-    ctx.moveTo(px, offsetY)
-    ctx.lineTo(px, offsetY + map.height * cell)
+    ctx.moveTo(px, vy(view, 0))
+    ctx.lineTo(px, vy(view, map.height))
     ctx.stroke()
   }
   for (let y = 0; y <= map.height; y++) {
     ctx.strokeStyle = y % M.gridMajorEvery === 0 ? M.gridMajorColor : M.gridColor
-    const py = Math.round(offsetY + y * cell) + 0.5
+    const py = Math.round(vy(view, y)) + 0.5
     ctx.beginPath()
-    ctx.moveTo(offsetX, py)
-    ctx.lineTo(offsetX + map.width * cell, py)
+    ctx.moveTo(vx(view, 0), py)
+    ctx.lineTo(vx(view, map.width), py)
     ctx.stroke()
   }
 
@@ -85,8 +112,8 @@ function drawStatic(ctx, map, view) {
     const row = map.cells[y]
     for (let x = 0; x < map.width; x++) {
       if (row[x] !== '#') continue
-      const px = offsetX + x * cell
-      const py = offsetY + y * cell
+      const px = vx(view, x)
+      const py = vy(view, y)
       ctx.fillStyle = M.wallColor
       ctx.fillRect(px, py, cell, cell)
       ctx.strokeStyle = M.wallEdge
@@ -100,8 +127,8 @@ function drawStatic(ctx, map, view) {
     const row = map.cells[y]
     for (let x = 0; x < map.width; x++) {
       if (row[x] !== 'D') continue
-      const px = offsetX + x * cell
-      const py = offsetY + y * cell
+      const px = vx(view, x)
+      const py = vy(view, y)
       ctx.strokeStyle = M.doorEdge
       ctx.strokeRect(px + 0.5, py + 0.5, cell - 1, cell - 1)
     }
@@ -117,7 +144,7 @@ function drawStatic(ctx, map, view) {
     for (let x = 0; x < map.width; x++) {
       const ch = row[x]
       if (ch !== 'L' && ch !== 'S') continue
-      ctx.fillText(ch, offsetX + (x + 0.5) * cell, offsetY + (y + 0.5) * cell + 0.5)
+      ctx.fillText(ch, vx(view, x + 0.5), vy(view, y + 0.5) + 0.5)
     }
   }
 
@@ -130,23 +157,27 @@ function drawStatic(ctx, map, view) {
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         if (!furn[y * map.width + x]) continue
-        ctx.fillRect(offsetX + x * cell + inset, offsetY + y * cell + inset, cell - inset * 2, cell - inset * 2)
+        ctx.fillRect(vx(view, x) + inset, vy(view, y) + inset, cell - inset * 2, cell - inset * 2)
       }
     }
   }
 }
 
-/** Build the reusable static layer at `dpr` resolution. */
-export function buildStaticLayer(map, width, height, dpr) {
+/**
+ * Build the reusable static layer at `dpr` resolution.
+ * `options.margin` (default 0) extends the layer with the outdoor margin.
+ */
+export function buildStaticLayer(map, width, height, dpr, options = {}) {
+  const margin = options.margin ?? 0
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * dpr))
   canvas.height = Math.max(1, Math.round(height * dpr))
   const ctx = canvas.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-  const view = fitMap(map, width, height)
+  const view = fitMap(map, width, height, margin)
   drawStatic(ctx, map, view)
-  return { canvas, view }
+  return { canvas, view, margin }
 }
 
 // ---- fog of war ------------------------------------------------------------
@@ -212,7 +243,7 @@ export function updateFog(fog, map, player) {
 
 function drawFog(ctx, fog, map, view) {
   const F = HUD.map.fog
-  const { cell, offsetX, offsetY } = view
+  const { cell } = view
   const { width: W, height: H } = map
   const { seen, visible } = fog
 
@@ -221,7 +252,7 @@ function drawFog(ctx, fog, map, view) {
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       if (seen[y * W + x]) continue
-      ctx.fillRect(offsetX + x * cell, offsetY + y * cell, cell, cell)
+      ctx.fillRect(vx(view, x), vy(view, y), cell, cell)
     }
   }
 
@@ -231,7 +262,7 @@ function drawFog(ctx, fog, map, view) {
     for (let x = 0; x < W; x++) {
       const i = y * W + x
       if (!seen[i] || visible[i]) continue
-      ctx.fillRect(offsetX + x * cell, offsetY + y * cell, cell, cell)
+      ctx.fillRect(vx(view, x), vy(view, y), cell, cell)
     }
   }
 }
@@ -240,7 +271,7 @@ function drawFog(ctx, fog, map, view) {
 
 function drawSmoke(ctx, smoke, view) {
   const M = HUD.map
-  const { cell, offsetX, offsetY } = view
+  const { cell } = view
   const c = smoke.concentration
   const w = smoke.width
 
@@ -250,13 +281,13 @@ function drawSmoke(ctx, smoke, view) {
     const x = i % w
     const y = (i / w) | 0
     ctx.fillStyle = `rgba(${M.smokeColor}, ${(v * M.smokeMaxAlpha).toFixed(3)})`
-    ctx.fillRect(offsetX + x * cell, offsetY + y * cell, cell, cell)
+    ctx.fillRect(vx(view, x), vy(view, y), cell, cell)
   }
 }
 
 function drawFire(ctx, fire, view, t) {
   const M = HUD.map
-  const { cell, offsetX, offsetY } = view
+  const { cell } = view
   const inset = cell * M.fireInset
   const size = Math.max(1, cell - inset * 2)
 
@@ -267,8 +298,8 @@ function drawFire(ctx, fire, view, t) {
     )
     ctx.globalAlpha = flick
     ctx.fillRect(
-      offsetX + cellRef.x * cell + inset,
-      offsetY + cellRef.y * cell + inset,
+      vx(view, cellRef.x) + inset,
+      vy(view, cellRef.y) + inset,
       size,
       size,
     )
@@ -276,9 +307,38 @@ function drawFire(ctx, fire, view, t) {
   ctx.globalAlpha = 1
 }
 
+// Door state: a closed door is a small bar across the doorway, an open door
+// is a gap (the cell reads as floor). Doors not in the runtime system (e.g.
+// the posted wall map before a round) keep their static outline.
+function drawDoors(ctx, map, doors, view) {
+  if (!doors || !doors.doors) return
+  const { cell } = view
+  const bar = Math.max(1.5, cell * DOORS.colors.minimapClosedWidth)
+
+  for (const door of doors.doors) {
+    const px = vx(view, door.x)
+    const py = vy(view, door.y)
+    if (door.state === 'open') {
+      ctx.fillStyle = DOORS.colors.minimapOpenGap
+      ctx.fillRect(px + 0.5, py + 0.5, cell - 1, cell - 1)
+      continue
+    }
+    const wallsLR = map.cells[door.y]?.[door.x - 1] === '#' && map.cells[door.y]?.[door.x + 1] === '#'
+    const wallsUD = map.cells[door.y - 1]?.[door.x] === '#' && map.cells[door.y + 1]?.[door.x] === '#'
+    const alongX = wallsLR || !wallsUD
+    ctx.fillStyle = DOORS.colors.minimapClosedBar
+    if (alongX) {
+      // wall runs east-west: bar spans the opening left-right
+      ctx.fillRect(px + cell * 0.14, py + (cell - bar) / 2, cell * 0.72, bar)
+    } else {
+      ctx.fillRect(px + (cell - bar) / 2, py + cell * 0.14, bar, cell * 0.72)
+    }
+  }
+}
+
 function drawExits(ctx, map, usualExitId, view) {
   const M = HUD.map
-  const { cell, offsetX, offsetY } = view
+  const { cell } = view
   const side = Math.max(5, cell * M.exitSquare)
   const fontPx = Math.max(7, cell * M.exitLetterScale)
 
@@ -287,8 +347,8 @@ function drawExits(ctx, map, usualExitId, view) {
   ctx.textBaseline = 'middle'
 
   for (const exit of map.exits ?? []) {
-    const cx = offsetX + (exit.x + 0.5) * cell
-    const cy = offsetY + (exit.y + 0.5) * cell
+    const cx = vx(view, exit.x + 0.5)
+    const cy = vy(view, exit.y + 0.5)
     const blocked = exit.id === usualExitId
 
     ctx.fillStyle = blocked ? M.blockedColor : M.exitColor
@@ -313,10 +373,10 @@ function drawExits(ctx, map, usualExitId, view) {
 
 function drawPlayer(ctx, player, view, t) {
   const M = HUD.map
-  const { cell, offsetX, offsetY } = view
+  const { cell } = view
 
-  const cx = offsetX + player.x * cell
-  const cy = offsetY + player.z * cell
+  const cx = vx(view, player.x)
+  const cy = vy(view, player.z)
   // yaw 0 faces -Z, which is north / up on the plan
   const dx = -Math.sin(player.yaw)
   const dy = -Math.cos(player.yaw)
@@ -364,13 +424,41 @@ function drawPlayer(ctx, player, view, t) {
   ctx.stroke()
 }
 
+function drawAssembly(ctx, assembly, view, t) {
+  const { cell } = view
+  const cx = vx(view, assembly.worldX)
+  const cy = vy(view, assembly.worldZ)
+  const pulse = 0.5 + 0.5 * Math.sin(t * TAU * 0.6)
+  const ringR = Math.max(3, (assembly.radius ?? 1.5) * cell)
+
+  ctx.strokeStyle = OUTSIDE.colors.minimapAssemblyRing
+  ctx.lineWidth = 1.25
+  ctx.beginPath()
+  ctx.arc(cx, cy, ringR * (0.9 + 0.15 * pulse), 0, TAU)
+  ctx.stroke()
+
+  // small flag: green square with a dark pole tick, readable at minimap scale
+  const s = Math.max(4, cell * 0.85)
+  ctx.fillStyle = OUTSIDE.colors.minimapAssembly
+  ctx.fillRect(cx - s / 2, cy - s / 2, s, s)
+  ctx.fillStyle = INK
+  ctx.fillRect(cx - s * 0.1, cy - s * 0.42, Math.max(1, s * 0.2), s * 0.84)
+  ctx.beginPath()
+  ctx.moveTo(cx + s * 0.05, cy - s * 0.38)
+  ctx.lineTo(cx + s * 0.42, cy - s * 0.2)
+  ctx.lineTo(cx + s * 0.05, cy - s * 0.02)
+  ctx.closePath()
+  ctx.fillStyle = OUTSIDE.colors.minimapAssembly
+  ctx.fill()
+}
+
 function drawYouAreHere(ctx, player, view) {
   const M = HUD.map
   const O = M.overlay
-  const { cell, offsetX, offsetY, width, height } = view
+  const { width, height } = view
 
-  const px = offsetX + player.x * cell
-  const py = offsetY + player.z * cell
+  const px = vx(view, player.x)
+  const py = vy(view, player.z)
 
   ctx.font = `500 ${O.calloutSize}px ${HUD.fonts.mono}`
   const tw = ctx.measureText(O.calloutText).width
@@ -418,6 +506,8 @@ export function drawMinimap(ctx, staticLayer, map, state, t, fog = null) {
   ctx.clearRect(0, 0, view.width, view.height)
   ctx.drawImage(canvas, 0, 0, view.width, view.height)
 
+  if (state.doors) drawDoors(ctx, map, state.doors, view)
+
   if (fog) {
     if (state.smoke) drawSmoke(ctx, state.smoke, view)
     if (state.fire) drawFire(ctx, state.fire, view, t)
@@ -426,6 +516,10 @@ export function drawMinimap(ctx, staticLayer, map, state, t, fog = null) {
 
   // exits stay visible even through fog, like the posted wall map
   drawExits(ctx, map, state.usualExit?.id ?? null, view)
+  // once the player is outside, the expanded plan shows the assembly marker
+  if (fog && state.round?.phase === 'outside' && state.assembly) {
+    drawAssembly(ctx, state.assembly, view, t)
+  }
   if (state.player) drawPlayer(ctx, state.player, view, t)
   if (!fog && state.player) drawYouAreHere(ctx, state.player, view)
 }

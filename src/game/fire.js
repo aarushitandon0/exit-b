@@ -1,7 +1,7 @@
 // Pure fire simulation over the map grid.
 // No Three.js, no DOM: rendering reads this state, tests can drive it directly.
 
-import { FIRE } from './constants.js'
+import { DOORS, FIRE } from './constants.js'
 
 const WALKABLE = new Set(['.', 'D', 'E', 'L', 'S'])
 const NEIGHBOURS = [
@@ -54,7 +54,7 @@ export function findUsualExit(map, from, blocked = null) {
 }
 
 export class FireSim {
-  constructor(map, { usualExit = null, rng = Math.random } = {}) {
+  constructor(map, { usualExit = null, rng = Math.random, doors = null } = {}) {
     this.map = map
     this.rng = rng
     this.usualExit = usualExit
@@ -62,7 +62,15 @@ export class FireSim {
     this.burningSet = new Set()
     this.timer = FIRE.spreadInterval - FIRE.startDelay
     this.touchedFire = false
+    // Optional door state (doors.js): closed doors slow fire spreading into
+    // or through them. Null keeps the original uniform spread.
+    this.doors = doors
     this.igniteAtUsualExit()
+  }
+
+  /** Attach a door system (anything with isClosed(x, y)); null detaches. */
+  setDoors(doors) {
+    this.doors = doors ?? null
   }
 
   /** Fire starts on the walkable cells directly inside the usual exit. */
@@ -112,25 +120,41 @@ export class FireSim {
     }
   }
 
-  /** Ignite one random walkable neighbour of the current fire. */
+  /** Ignite one random walkable neighbour of the current fire (weighted). */
   spreadOnce() {
     const candidates = []
+    let totalWeight = 0
+    const closedFrac = DOORS.spread.closedDoorFireFraction
 
     for (const cell of this.burning) {
+      const srcClosed = this.doors !== null && this.doors.isClosed(cell.x, cell.y)
       for (const [dx, dy] of NEIGHBOURS) {
         const x = cell.x + dx
         const y = cell.y + dy
         if (!isWalkable(this.map, x, y)) continue // never spreads into walls
         if (this.burningSet.has(key(x, y))) continue
-        candidates.push({ x, y })
+        const dstClosed = this.doors !== null && this.doors.isClosed(x, y)
+        const weight = srcClosed || dstClosed ? closedFrac : 1
+        candidates.push({ x, y, weight })
+        totalWeight += weight
       }
     }
 
     if (candidates.length === 0) return null
 
-    const pick = candidates[Math.floor(this.rng() * candidates.length)]
+    // weighted pick; with no closed doors every weight is 1, which matches
+    // the original uniform floor(rng() * length) pick
+    let r = this.rng() * totalWeight
+    let pick = candidates[candidates.length - 1]
+    for (const c of candidates) {
+      r -= c.weight
+      if (r < 0) {
+        pick = c
+        break
+      }
+    }
     this.ignite(pick.x, pick.y)
-    return pick
+    return { x: pick.x, y: pick.y }
   }
 
   /** Put the round back to the moment of ignition. */

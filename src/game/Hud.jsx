@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-500.css'
 import '@fontsource/barlow-condensed/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
-import { HUD, ROUND } from './constants.js'
+import { DOORS, HUD, OUTSIDE, ROUND } from './constants.js'
 import {
   buildStaticLayer,
   createFog,
@@ -43,6 +43,9 @@ function pickStatus(state) {
   if (round.status === 'lost') return { text: HUD.status.failed, tone: 'red' }
 
   if (state.fire?.playerTouchedFire) return { text: HUD.status.fire, tone: 'red' }
+
+  // outside phase: the goal is the assembly point, the timer keeps running
+  if (round.phase === 'outside') return { text: OUTSIDE.strings.goToAssembly, tone: 'green' }
 
   const smoky = state.localSmoke > HUD.smokeAlertAbove
   if (smoky && !state.crouching) return { text: HUD.status.smoke, tone: 'amber' }
@@ -301,6 +304,8 @@ export default function Hud({
   const timerRef = useRef(null)
   const barRef = useRef(null)
   const statusRef = useRef(null)
+  const stayOutRef = useRef(null)
+  const readingRef = useRef(null)
   const stanceRef = useRef(null)
   const compassWrapRef = useRef(null)
   const chipsRef = useRef(null)
@@ -308,6 +313,7 @@ export default function Hud({
   const frameRef = useRef(null)
   const canvasRef = useRef(null)
   const staticRef = useRef(null)
+  const outsideStaticRef = useRef(null)
   const compassCanvasRef = useRef(null)
   const fogRef = useRef(null)
   if (fogRef.current === null) fogRef.current = createFog(map)
@@ -359,6 +365,8 @@ export default function Hud({
       const ctx = canvas.getContext('2d')
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       staticRef.current = buildStaticLayer(map, w, h, dpr)
+      // expanded plan (building + outdoor margin) shown once the player is outside
+      outsideStaticRef.current = buildStaticLayer(map, w, h, dpr, { margin: OUTSIDE.margin })
       drawMinimap(
         ctx,
         staticRef.current,
@@ -438,6 +446,26 @@ export default function Hud({
         status.classList.toggle('is-flicker', Boolean(next.flicker))
       }
 
+      // stay-out warning (outside phase, close to an exit from outside) ----
+      const stayOut = stayOutRef.current
+      if (stayOut) {
+        const show = Boolean(state.stayOutWarning) && round.status === 'playing'
+        const text = show ? OUTSIDE.strings.stayOutWarning : ''
+        if (stayOut.textContent !== text) stayOut.textContent = text
+        stayOut.style.visibility = show ? 'visible' : 'hidden'
+      }
+
+      // door thermal reading (TESTING DOOR... / DOOR: COOL / WARM / HOT) ---
+      const reading = readingRef.current
+      if (reading) {
+        const dr = state.doorReading
+        const text = dr ? dr.text : ''
+        if (reading.textContent !== text) reading.textContent = text
+        const color = dr ? DOORS.colors[dr.tone] ?? DOORS.colors.testing : DOORS.colors.testing
+        if (reading.style.color !== color) reading.style.color = color
+        reading.style.visibility = dr ? 'visible' : 'hidden'
+      }
+
       // stance -----------------------------------------------------------
       stanceRef.current?.classList.toggle('is-crouched', Boolean(state.crouching))
 
@@ -457,7 +485,7 @@ export default function Hud({
       // minimal mode: secondary chrome dims after idleSeconds without a
       // meaningful state change (status, breath, round, timer tone, stance,
       // fire proximity, new round) — the ticking clock alone does not count
-      const signalKey = `${state.roundId}|${next.text}|${lit}|${round.status}|${timerTone(round.timeLeft)}|${state.crouching ? 1 : 0}|${state.fireNear ? 1 : 0}`
+      const signalKey = `${state.roundId}|${next.text}|${lit}|${round.status}|${timerTone(round.timeLeft)}|${state.crouching ? 1 : 0}|${state.fireNear ? 1 : 0}|${state.doorReading?.text ?? ''}|${state.stayOutWarning ? 1 : 0}`
       if (signalKey !== signalRef.current.key) {
         signalRef.current.key = signalKey
         signalRef.current.at = nowMs
@@ -481,7 +509,10 @@ export default function Hud({
       minimap?.classList.toggle('is-real-off', realOff)
       if (!minimap || realOff) return
       const canvas = canvasRef.current
-      const layer = staticRef.current
+      const layer =
+        round.phase === 'outside' && outsideStaticRef.current
+          ? outsideStaticRef.current
+          : staticRef.current
       if (!canvas || !layer) return
 
       const ctx = canvas.getContext('2d')
@@ -525,6 +556,7 @@ export default function Hud({
     '--hud-green': HUD.colors.green,
     '--hud-amber': HUD.colors.amber,
     '--hud-red': HUD.colors.red,
+    '--hud-stayout': OUTSIDE.colors.stayOutWarning,
     '--hud-fire': HUD.colors.fire,
     '--hud-ink': HUD.colors.ink,
     '--hud-panel': HUD.colors.panel,
@@ -581,6 +613,22 @@ export default function Hud({
         </div>
 
         <div className="hud-status" ref={statusRef} aria-live="polite" aria-atomic="true" />
+
+        <div
+          className="hud-stayout"
+          ref={stayOutRef}
+          aria-live="assertive"
+          aria-atomic="true"
+          style={{ visibility: 'hidden' }}
+        />
+
+        <div
+          className="hud-door-reading"
+          ref={readingRef}
+          aria-live="polite"
+          aria-atomic="true"
+          style={{ visibility: 'hidden' }}
+        />
 
         <div className="hud-floor">{floorLabel}</div>
       </div>

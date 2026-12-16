@@ -2,7 +2,7 @@
 // Open exits are green letters; the blocked exit is a red X. No React, no sim
 // logic — it only reads state handed to it. Drawn at HUD.updateHz.
 
-import { HUD } from './constants.js'
+import { HUD, OUTSIDE } from './constants.js'
 
 const wrap180 = (deg) => ((((deg % 360) + 540) % 360) - 180)
 
@@ -79,6 +79,39 @@ export function drawCompass(ctx, width, height, map, state, t) {
       }
       // small stem down to the baseline in the same colour
       ctx.strokeStyle = blocked ? C.blockedColor : C.exitColor
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(x, baseY - 1)
+      ctx.lineTo(x, baseY - 5)
+      ctx.stroke()
+    }
+  }
+
+  // assembly-point flag bearing: shown once the player is outside (phase outside)
+  if (player && state.assembly && state.round?.phase === 'outside') {
+    const dx = state.assembly.worldX - player.x
+    const dz = state.assembly.worldZ - player.z
+    const bearing = ((Math.atan2(dx, -dz) * 180) / Math.PI % 360 + 360) % 360
+    const rel = wrap180(bearing - heading)
+    if (Math.abs(rel) <= half - 2) {
+      const x = width / 2 + rel * pxPerDeg
+      const top = C.markerY - 5
+      // white pole with a green flag
+      ctx.strokeStyle = OUTSIDE.colors.compassFlagPole
+      ctx.lineWidth = 1.25
+      ctx.beginPath()
+      ctx.moveTo(x, baseY - 1)
+      ctx.lineTo(x, top)
+      ctx.stroke()
+      ctx.fillStyle = OUTSIDE.colors.compassFlag
+      ctx.beginPath()
+      ctx.moveTo(x, top)
+      ctx.lineTo(x + 7, top + 2.5)
+      ctx.lineTo(x, top + 5)
+      ctx.closePath()
+      ctx.fill()
+      // small stem down to the baseline in the flag colour
+      ctx.strokeStyle = OUTSIDE.colors.compassFlag
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(x, baseY - 1)

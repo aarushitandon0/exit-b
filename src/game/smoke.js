@@ -6,7 +6,7 @@
 // ceiling and banks down as the cell fills, so standing puts your head in it
 // while crouching keeps you under it for most of the round.
 
-import { SMOKE, SMOKE_VIS } from './constants.js'
+import { DOORS, OUTSIDE, SMOKE, SMOKE_VIS } from './constants.js'
 import { isWalkable } from './fire.js'
 
 const NEIGHBOURS = [
@@ -52,6 +52,26 @@ export class SmokeSim {
     this.flowX = new Float32Array(this.width * this.height)
     this.flowY = new Float32Array(this.width * this.height)
     this.spreadTimer = 0
+    // Optional door state (doors.js): a closed door cell passes smoke at a
+    // small fraction of the normal rate. Null keeps the original behaviour.
+    this.doors = null
+  }
+
+  /** Attach a door system (anything with isClosed(x, y)); null detaches. */
+  setDoors(doors) {
+    this.doors = doors ?? null
+  }
+
+  /**
+   * Add smoke straight into the concentration grid (used when a hot door is
+   * opened and smoke bursts into the player's side). Breath and exposure read
+   * the same grid, so they need no change.
+   */
+  addBurst(x, y, amount) {
+    if (!isWalkable(this.map, x, y)) return
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return
+    const i = y * this.width + x
+    this.concentration[i] = clamp01(this.concentration[i] + amount)
   }
 
   /** Concentration at a grid cell, 0 outside the map or in walls. */
@@ -98,6 +118,35 @@ export class SmokeSim {
     const fade = SMOKE_VIS.layer.interface
     const inLayer = smoothstep(bottom - fade, bottom + fade, eyeHeight)
     return clamp01(c * inLayer)
+  }
+
+  /**
+   * Visual-only smoke spill onto the first OUTSIDE.spill.cells outdoor cells
+   * straight beyond a smoky exit cell. Pure read of the concentration grid —
+   * never stored, never read by breath/exposure, and outdoor cells stay 0 in
+   * the concentration grid itself (fire and smoke never spread outdoors).
+   */
+  spillAt(x, y) {
+    if (x >= 0 && y >= 0 && x < this.width && y < this.height) return 0
+    const exits = this.map.exits ?? []
+    const maxD = OUTSIDE.spill.cells
+    let best = 0
+    for (let e = 0; e < exits.length; e++) {
+      const ex = exits[e]
+      const c = this.concentration[ex.y * this.width + ex.x]
+      if (c <= 0.001) continue
+      for (let d = 1; d <= maxD; d++) {
+        const v = c * Math.pow(OUTSIDE.spill.falloff, d)
+        if (v <= best) continue
+        let match = false
+        if (ex.y === 0 && x === ex.x && y === -d) match = true
+        else if (ex.y === this.height - 1 && x === ex.x && y === this.height - 1 + d) match = true
+        else if (ex.x === 0 && y === ex.y && x === -d) match = true
+        else if (ex.x === this.width - 1 && y === ex.y && x === this.width - 1 + d) match = true
+        if (match) best = v
+      }
+    }
+    return best > OUTSIDE.spill.threshold ? best : 0
   }
 
   /** Smoke flow direction at a cell, written into `out` as { x, y }. */
@@ -181,14 +230,22 @@ export class SmokeSim {
       for (let x = 0; x < this.width; x++) {
         const v = c[y * this.width + x]
         if (v < SMOKE.spreadThreshold) continue
+        const srcClosed = this.doors !== null && this.doors.isClosed(x, y)
 
         for (const [dx, dy] of NEIGHBOURS) {
           const nx = x + dx
           const ny = y + dy
           if (!isWalkable(this.map, nx, ny)) continue
           const ch = cells[ny][nx]
-          const bonus = ch === 'D' ? L.flowDoorBonus : ch === 'E' ? L.flowExitBonus : 1
-          const pass = v * SMOKE.spreadFalloff * bonus
+          const dstClosed = this.doors !== null && this.doors.isClosed(nx, ny)
+          let pass
+          if (srcClosed || dstClosed) {
+            // closed doors pass smoke at a small fraction of the normal rate
+            pass = v * SMOKE.spreadFalloff * DOORS.spread.closedDoorSmokeFraction
+          } else {
+            const bonus = ch === 'D' ? L.flowDoorBonus : ch === 'E' ? L.flowExitBonus : 1
+            pass = v * SMOKE.spreadFalloff * bonus
+          }
           const i = ny * this.width + nx
           if (pass > next[i]) next[i] = pass
         }
@@ -223,12 +280,16 @@ export class SmokeSim {
         }
         let vx = 0
         let vy = 0
+        const srcClosed = this.doors !== null && this.doors.isClosed(x, y)
         for (const [dx, dy] of NEIGHBOURS) {
           const nx = x + dx
           const ny = y + dy
           if (!isWalkable(this.map, nx, ny)) continue
           const ch = cells[ny][nx]
-          const bonus = ch === 'D' ? L.flowDoorBonus : ch === 'E' ? L.flowExitBonus : 1
+          const dstClosed = this.doors !== null && this.doors.isClosed(nx, ny)
+          let bonus
+          if (srcClosed || dstClosed) bonus = DOORS.spread.closedDoorSmokeFraction
+          else bonus = ch === 'D' ? L.flowDoorBonus : ch === 'E' ? L.flowExitBonus : 1
           const diff = (v - c[ny * W + nx]) * bonus
           vx += dx * diff
           vy += dy * diff

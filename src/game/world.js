@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { COLORS, LIGHT, LOOK, WALL_HEIGHT } from './constants.js'
+import { COLORS, DOORS, LIGHT, LOOK, WALL_HEIGHT } from './constants.js'
 import { createTextures, makePlanTexture } from './textures.js'
 
 const WALKABLE = new Set(['.', 'D', 'E', 'L', 'S'])
@@ -229,9 +229,12 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
     trimInstances.push({ px, py, pz, sx, sy, sz, rotY })
   }
 
-  // ---- doors: frames + slightly ajar leaves, still walkable ---------------
+  // ---- doors: frames + leaves that swing on the door system's state --------
+  // Every door leaf is one instance of a single InstancedMesh; opening and
+  // closing updates only that door's instance matrix (no meshes per door).
   const D = LOOK.doors
   const leafMatrices = []
+  const doorEntries = new Map() // "x,y" -> { index, hingeX, hingeZ, closedRot, openRot }
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       if (cells[y][x] !== 'D') continue
@@ -242,30 +245,43 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
       const alongX = wallsX || !wallsZ
       const frameDepth = 0.16
       const postH = D.leafHeight + D.frameWidth
+      let hingeX
+      let hingeZ
+      let closedRot
+      let openRot
       if (alongX) {
         // doorway in an X-running wall: jambs left/right, leaf hinged on left
         addTrim(cx - 0.5, postH / 2, cz, D.frameWidth, postH, frameDepth)
         addTrim(cx + 0.5, postH / 2, cz, D.frameWidth, postH, frameDepth)
         addTrim(cx, postH, cz, 1 + D.frameWidth, D.frameWidth, frameDepth)
-        dummy.position.set(cx - 0.46, D.leafHeight / 2, cz)
-        dummy.rotation.set(0, D.openAngle, 0)
+        hingeX = cx - 0.46
+        hingeZ = cz
+        closedRot = 0
+        openRot = DOORS.open.swingAngle
       } else {
         // doorway in a Y-running wall: jambs north/south, leaf hinged north
         addTrim(cx, postH / 2, cz - 0.5, frameDepth, postH, D.frameWidth)
         addTrim(cx, postH / 2, cz + 0.5, frameDepth, postH, D.frameWidth)
         addTrim(cx, postH, cz, frameDepth, D.frameWidth, 1 + D.frameWidth)
-        dummy.position.set(cx, D.leafHeight / 2, cz - 0.46)
-        dummy.rotation.set(0, -Math.PI / 2 + D.openAngle, 0)
+        hingeX = cx
+        hingeZ = cz - 0.46
+        closedRot = -Math.PI / 2
+        openRot = -Math.PI / 2 + DOORS.open.swingAngle
       }
+      dummy.position.set(hingeX, D.leafHeight / 2, hingeZ)
+      dummy.rotation.set(0, closedRot, 0)
       dummy.scale.set(1, 1, 1)
       dummy.updateMatrix()
+      const index = leafMatrices.length
       leafMatrices.push(dummy.matrix.clone())
+      doorEntries.set(`${x},${y}`, { index, hingeX, hingeZ, closedRot, openRot })
     }
   }
+  let leafMesh = null
   if (leafMatrices.length > 0) {
     const leafGeo = scaleUV(new THREE.BoxGeometry(0.92, D.leafHeight, D.leafThickness), 1, 1)
     leafGeo.translate(0.46, 0, 0) // hinge at the origin edge
-    const leaves = new THREE.InstancedMesh(
+    leafMesh = new THREE.InstancedMesh(
       leafGeo,
       new THREE.MeshStandardMaterial({
         map: tex.door,
@@ -275,11 +291,30 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
       }),
       leafMatrices.length,
     )
-    leafMatrices.forEach((m, i) => leaves.setMatrixAt(i, m))
-    leaves.instanceMatrix.needsUpdate = true
-    leaves.castShadow = true
-    leaves.receiveShadow = true
-    scene.add(leaves)
+    leafMatrices.forEach((m, i) => leafMesh.setMatrixAt(i, m))
+    leafMesh.instanceMatrix.needsUpdate = true
+    leafMesh.castShadow = true
+    leafMesh.receiveShadow = true
+    scene.add(leafMesh)
+  }
+
+  // Door leaf controller: setOpen(key, 0..1) swings one leaf by updating its
+  // instance matrix in the shared mesh.
+  const leafDummy = new THREE.Object3D()
+  const doorLeaves = {
+    entries: doorEntries,
+    mesh: leafMesh,
+    setOpen(key, amount) {
+      const entry = doorEntries.get(key)
+      if (!entry || !leafMesh) return
+      const t = clamp01(amount)
+      leafDummy.position.set(entry.hingeX, D.leafHeight / 2, entry.hingeZ)
+      leafDummy.rotation.set(0, entry.closedRot + (entry.openRot - entry.closedRot) * t, 0)
+      leafDummy.scale.set(1, 1, 1)
+      leafDummy.updateMatrix()
+      leafMesh.setMatrixAt(entry.index, leafDummy.matrix)
+      leafMesh.instanceMatrix.needsUpdate = true
+    },
   }
 
   // ---- windows on outer wall cells: bright daylight panes ------------------
@@ -635,6 +670,13 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
     fixtures,
     lights: pool,
     hemisphere,
+    /** Add extra fixtures (e.g. outdoor street lamps) to the existing light pool. */
+    addFixtures(list) {
+      if (!list || list.length === 0) return
+      fixtures.push(...list)
+      fixtureOrder.length = fixtures.length
+      for (let i = 0; i < fixtureOrder.length; i++) fixtureOrder[i] = i
+    },
     reset() {
       burnStart.clear()
       lastFire.clear()
@@ -659,6 +701,12 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
       let active = 0
       for (let i = 0; i < fixtures.length; i++) {
         const f = fixtures[i]
+        if (f.street) {
+          // outdoor street lamps (outsideVisuals.js) stay steady and never cut out
+          f.level = f.base ?? 1
+          active++
+          continue
+        }
         let near = false
         if (burnList) {
           const cutR2 = F.cutoutCells * F.cutoutCells
@@ -693,7 +741,7 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
           }
           const b = level * F.emissiveBase
           tmpColor.multiplyScalar(b)
-          fixtureMesh.setColorAt(i, tmpColor)
+          if (i < fixtureMesh.count) fixtureMesh.setColorAt(i, tmpColor)
         }
       }
       if (fixtureMesh) fixtureMesh.instanceColor.needsUpdate = true
@@ -705,6 +753,10 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
       // reassign the fixed light pool to the nearest lit fixtures
       const px = playerPos?.x ?? W / 2
       const pz = playerPos?.z ?? H / 2
+      if (fixtureOrder.length !== fixtures.length) {
+        fixtureOrder.length = fixtures.length
+        for (let i = 0; i < fixtureOrder.length; i++) fixtureOrder[i] = i
+      }
       for (let i = 0; i < fixtureOrder.length; i++) fixtureOrder[i] = i
       fixtureOrder.sort((a, b) => {
         const fa = fixtures[a]
@@ -720,13 +772,18 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
           light.intensity = 0
           continue
         }
-        light.position.set(f.x, WALL_HEIGHT - 0.12, f.z)
+        light.position.set(f.x, f.y ?? WALL_HEIGHT - 0.12, f.z)
         if (isSpot) {
           light.target.position.set(f.x, 0, f.z)
           light.target.updateMatrixWorld()
           light.intensity = L.fixtureIntensity * LOOK.shadow.intensity * f.level
         } else {
           light.intensity = L.fixtureIntensity * f.level
+        }
+        if (f.street) {
+          // street lamps keep their warm sodium colour, no alarm strobe
+          light.color.setHex(f.color ?? 0xffffff)
+          continue
         }
         tmpColor.copy(white)
         if (alarm > 0.001) {
@@ -790,5 +847,5 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
   // start in the calm, well-lit state around the player's seat
   env.update(0, 0, seat ? { x: seat.x + 0.5, z: seat.y + 0.5 } : null, [], 0)
 
-  return { walls: bands, floor, ceiling, usualExitMark, env, textures: tex }
+  return { walls: bands, floor, ceiling, usualExitMark, env, doorLeaves, textures: tex }
 }

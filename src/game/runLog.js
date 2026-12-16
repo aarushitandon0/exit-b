@@ -20,13 +20,28 @@ export function createRunLog() {
   const exposure = new Float32Array(cap) // 0..1 smoke at eye height
   const fireDist = new Float32Array(cap) // metres to nearest burning cell
 
+  const maxDoorEvents = RESULT.recorder.maxDoorEvents
   const events = {
     alarmStartTime: 0, // round elapsed seconds when the alarm starts (briefing end)
     firstMovementTime: null, // round elapsed seconds of first movement
     preMovementTime: null, // firstMovementTime - alarmStartTime
     secondsCrouchedInSmoke: 0, // seconds crouched with exposure above the smoke threshold
     secondsStandingInSmoke: 0, // seconds standing with exposure above the smoke threshold
-    doorsTouched: [], // door ids / cells touched this round (none yet)
+    doorsTouched: [], // door ids / cells touched this round (legacy, unused)
+    // door mechanics (mechanics 1): counts + round-elapsed time of each event
+    doorsFelt: 0, // doors felt with F
+    doorsOpened: 0, // doors opened with E (includes hot ones)
+    hotDoorsOpened: 0, // hot doors opened anyway
+    doorsClosedBehind: 0, // doors closed within DOORS.behindSeconds of passing through
+    doorFeltTimes: new Float32Array(maxDoorEvents),
+    doorOpenedTimes: new Float32Array(maxDoorEvents),
+    hotDoorOpenedTimes: new Float32Array(maxDoorEvents),
+    doorClosedBehindTimes: new Float32Array(maxDoorEvents),
+    // outdoor / assembly (mechanics 2)
+    timeOfExit: null, // round elapsed seconds when the player reached an exit
+    exitIdUsed: null, // id of the exit the player left by (string) or null
+    timeToAssembly: null, // seconds from the exit to the assembly point
+    reEntered: false, // true if the player went back into the building after exiting
   }
 
   let count = 0 // filled sample slots
@@ -43,11 +58,58 @@ export function createRunLog() {
     events.secondsCrouchedInSmoke = 0
     events.secondsStandingInSmoke = 0
     events.doorsTouched.length = 0
+    events.doorsFelt = 0
+    events.doorsOpened = 0
+    events.hotDoorsOpened = 0
+    events.doorsClosedBehind = 0
+    events.doorFeltTimes.fill(0)
+    events.doorOpenedTimes.fill(0)
+    events.hotDoorOpenedTimes.fill(0)
+    events.doorClosedBehindTimes.fill(0)
+    events.timeOfExit = null
+    events.exitIdUsed = null
+    events.timeToAssembly = null
+    events.reEntered = false
   }
 
   /** Called when the briefing clears and the round clock starts. */
   const startAlarm = (timeSeconds = 0) => {
     events.alarmStartTime = timeSeconds
+  }
+
+  // Door events are rare, so they write into preallocated arrays (no allocs).
+  const recordDoorTime = (arr, count, time) => {
+    if (count < maxDoorEvents) arr[count] = time
+  }
+  const doorFelt = (time) => {
+    recordDoorTime(events.doorFeltTimes, events.doorsFelt, time)
+    events.doorsFelt += 1
+  }
+  const doorOpened = (time, hot = false) => {
+    recordDoorTime(events.doorOpenedTimes, events.doorsOpened, time)
+    events.doorsOpened += 1
+    if (hot) {
+      recordDoorTime(events.hotDoorOpenedTimes, events.hotDoorsOpened, time)
+      events.hotDoorsOpened += 1
+    }
+  }
+  const doorClosedBehind = (time) => {
+    recordDoorTime(events.doorClosedBehindTimes, events.doorsClosedBehind, time)
+    events.doorsClosedBehind += 1
+  }
+
+  // Outdoor events are rare one-shot writes: no allocation, no arrays.
+  const exitReached = (time, exitId = null) => {
+    if (events.timeOfExit === null) {
+      events.timeOfExit = time
+      events.exitIdUsed = exitId
+    }
+  }
+  const assemblyReached = (time) => {
+    events.timeToAssembly = events.timeOfExit === null ? time : time - events.timeOfExit
+  }
+  const markReEntered = () => {
+    events.reEntered = true
   }
 
   /**
@@ -97,6 +159,12 @@ export function createRunLog() {
     reset,
     startAlarm,
     update,
+    doorFelt,
+    doorOpened,
+    doorClosedBehind,
+    exitReached,
+    assemblyReached,
+    markReEntered,
     events,
     arrays: { time, x, z, stance, breath, exposure, fireDist },
     get count() {

@@ -596,32 +596,40 @@ export function createSmokeVisuals(scene, renderer, camera, map) {
     let cx = -1
     let cy = -1
     let cc = 0
-    // rejection-sample a smoky walkable cell near the player, weighted by c
+    let spillCell = false
+    // rejection-sample a smoky walkable cell near the player, weighted by c.
+    // The first outdoor cells straight beyond a smoky exit carry a visual-only
+    // spill (smokeSim.spillAt) so a little smoke drifts outside the doorway.
     for (let t = 0; t < 10; t++) {
       const tx = Math.floor(px + (Math.random() * 2 - 1) * R)
       const ty = Math.floor(pz + (Math.random() * 2 - 1) * R)
-      if (!isWalkable(map, tx, ty)) continue
-      const c = smokeSim.concentrationAt(tx, ty)
+      const walk = isWalkable(map, tx, ty)
+      const c = walk
+        ? smokeSim.concentrationAt(tx, ty)
+        : smokeSim.spillAt
+          ? smokeSim.spillAt(tx, ty)
+          : 0
       if (c < P.spawnAbove) continue
       if (cx < 0 || Math.random() < c) {
         cx = tx
         cy = ty
         cc = c
+        spillCell = !walk
         if (Math.random() < 0.35) break
       }
     }
     if (cx < 0) return false
 
-    const ch = cells[cy][cx]
-    const opening = cellOpen(ch)
+    const ch = spillCell ? null : cells[cy][cx]
+    const opening = !spillCell && cellOpen(ch)
     let adjOpening = false
-    if (!opening) {
+    if (!spillCell && !opening) {
       if (cellOpen(cells[cy]?.[cx - 1]) || cellOpen(cells[cy]?.[cx + 1]) ||
           cellOpen(cells[cy - 1]?.[cx]) || cellOpen(cells[cy + 1]?.[cx])) {
         adjOpening = true
       }
     }
-    const plume = (opening || adjOpening) && Math.random() < P.plumeChance
+    const plume = spillCell || ((opening || adjOpening) && Math.random() < P.plumeChance)
 
     const bottom = smokeSim.layerBottomAt(cx, cy)
     const top = SMOKE_VIS.layer.top
@@ -808,13 +816,15 @@ export function createSmokeVisuals(scene, renderer, camera, map) {
       let z = pZ[i]
       const cx = cellX(x)
       const cz = cellX(z)
-      if (!isWalkable(map, cx, cz)) {
+      const walk = isWalkable(map, cx, cz)
+      const spill = !walk && smokeSim.spillAt ? smokeSim.spillAt(cx, cz) : 0
+      if (!walk && spill <= 0.01) {
         pActive[i] = 0
         activeCount--
         aAlpha[i] = 0
         continue
       }
-      const c = smokeSim.concentrationAt(cx, cz)
+      const c = walk ? smokeSim.concentrationAt(cx, cz) : spill
       const dxp = x - px
       const dzp = z - pz
       if (c < 0.01 || dxp * dxp + dzp * dzp > (P.spawnRadius + 2) * (P.spawnRadius + 2)) {
@@ -825,8 +835,19 @@ export function createSmokeVisuals(scene, renderer, camera, map) {
       }
 
       const plume = pPlume[i] === 1
-      const bottom = smokeSim.layerBottomAt(cx, cz)
-      const flow = smokeSim.flowAt(cx, cz, flowTmp)
+      const bottom = walk ? smokeSim.layerBottomAt(cx, cz) : SMOKE_VIS.layer.doorwayPlumeBottom
+      let flow
+      if (walk) {
+        flow = smokeSim.flowAt(cx, cz, flowTmp)
+      } else {
+        // outdoor spill drifts straight away from the building
+        const ox = cx < 0 ? -1 : cx >= W ? 1 : 0
+        const oz = cz < 0 ? -1 : cz >= H ? 1 : 0
+        const olen = Math.hypot(ox, oz) || 1
+        flowTmp.x = ox / olen
+        flowTmp.y = oz / olen
+        flow = flowTmp
+      }
       const speed = (plume ? P.plumeDriftSpeed : P.driftSpeed) * clamp01(c * 1.5)
       const seed = pSeed[i]
       const turb = P.turbulence

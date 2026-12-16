@@ -273,6 +273,219 @@ export const ROUND = {
 }
 
 /**
+ * OUTSIDE — mechanics 2: the runtime outdoor area around the building, the
+ * ASSEMBLY POINT and the STAY-OUT rule. Nothing here is stored in map JSON
+ * (the optional existing map.assemblyPoint.near is only read as a side hint).
+ *
+ * Quick answers:
+ *   Margin size ................ OUTSIDE.margin (cells of outdoor area on every side)
+ *   Assembly distance .......... OUTSIDE.assembly.distance (cells out from the building
+ *                                edge), clamped to minDistance..maxDistance; radius wins
+ *   Sign look .................. OUTSIDE.sign (sizes, text, colours, ring, halo)
+ *   Stay-out warning distance .. OUTSIDE.stayOut.warnDistance (cells from an exit, from outside)
+ */
+export const OUTSIDE = {
+  margin: 14, // cells of outdoor area on every side of the building grid
+
+  assembly: {
+    distance: 10, // cells out from the building edge (point centre lands 9.5 cells out)
+    minDistance: 8, // cells: allowed range from the building edge
+    maxDistance: 12,
+    radius: 1.5, // cells: walking within this of the point wins the round
+    edgeClearance: 3, // cells kept between the point and the fence / side corners
+    blockedClearance: 6, // cells kept along the side from the blocked usual exit
+    seed: 20261220, // mixed with the map so placement is deterministic per map
+  },
+
+  stayOut: {
+    warnDistance: 2.5, // cells from any exit (approached from outside) that shows the warning
+  },
+
+  spill: {
+    cells: 2, // outdoor cells smoke may drift onto for atmosphere (visual only)
+    falloff: 0.45, // concentration multiplier per outdoor cell
+    threshold: 0.02, // below this no spill is drawn
+  },
+
+  fence: {
+    height: 0.85, // metres, low fence / kerb at the outer edge of the margin
+    thickness: 0.94, // fraction of a cell the fence block fills
+  },
+
+  ground: {
+    grassColor: 0x0e1a13, // dark night grass
+    pavementColor: 0x1a1f26, // dark pavement apron around the building
+    pavementWidth: 3, // cells of pavement around the building footprint
+    roughness: 0.95,
+    envIntensity: 0.12,
+  },
+
+  sky: {
+    top: '#04060b', // night sky zenith
+    horizon: '#11161f', // night sky horizon
+    stars: 90, // star specks drawn into the sky gradient
+    starColor: 'rgba(210, 225, 240, 0.7)',
+    textureWidth: 256,
+    textureHeight: 256,
+  },
+
+  fog: {
+    density: 0.03, // faint outdoor night fog (indoor base fog is SMOKE_VIS.fog.baseDensity)
+  },
+
+  lamps: {
+    spacing: 9, // cells between street lights along the outdoor ring
+    inset: 2, // cells inside the fence ring
+    height: 4.2, // metres, lamp head height
+    poleWidth: 0.1,
+    headSize: [0.4, 0.1, 0.4],
+    color: 0xffd9a0, // warm sodium light colour
+    emissive: 2.4, // HDR multiplier on the lamp head
+    distanceFromBuilding: 4, // cells from the building edge
+    level: 1, // fixture level handed to the existing fixed light pool
+  },
+
+  sign: {
+    text: 'ASSEMBLY POINT',
+    width: 2.4, // metres, sign board width
+    height: 0.62, // metres, sign board height
+    postHeight: 2.6, // metres from the ground to the bottom of the board
+    postWidth: 0.09,
+    boardColor: '#0B0D10', // sign board backing
+    textColor: '#F4FFF8', // white lettering
+    accentColor: '#3DFF8F', // exit-sign green band / border
+    brightness: 1.9, // HDR multiplier (feeds bloom)
+    ringRadius: 1.25, // metres, ground ring outer radius
+    ringThickness: 0.16, // metres
+    ringColor: 0x3dff8f,
+    ringOpacity: 0.85,
+    haloOpacity: 0.22,
+    glowColor: 0x3dff8f,
+    canvasWidth: 512,
+    canvasHeight: 132,
+  },
+
+  glow: {
+    max: 48, // pooled additive glow quads on the building exterior near fire
+    radius: 9, // cells from a burning cell that get exterior glow
+    size: 3.2, // metres, quad size
+    color: 0xff6a1a,
+    intensity: 1.6,
+  },
+
+  colors: {
+    fence: 0x222932, // low fence / kerb blocks
+    pole: 0x1b2027, // street-light poles
+    minimapGrass: '#0A1410', // dim outdoor ground on the minimap
+    minimapPavement: '#0D151E',
+    minimapFence: 'rgba(143, 179, 199, 0.35)',
+    minimapAssembly: '#3DFF8F',
+    minimapAssemblyRing: 'rgba(61, 255, 143, 0.65)',
+    stayOutWarning: '#FF3B3B', // HUD stay-out warning text
+    compassFlag: '#3DFF8F', // assembly flag on the compass
+    compassFlagPole: '#F4FFF8',
+  },
+
+  strings: {
+    goToAssembly: 'GO TO THE ASSEMBLY POINT',
+    stayOutWarning: 'STAY OUT. DO NOT GO BACK IN.',
+    reasonAssembly: 'You reached the assembly point.',
+    reasonReEntered: 'You went back into the building.',
+  },
+}
+
+/**
+ * DOORS — door mechanics tunables (feel F, open/close E, hot doors, closed
+ * doors slowing smoke and fire). Door state is runtime only, created from the
+ * map's D cells after a map loads; maps never store it.
+ *
+ * Quick answers:
+ *   Door start states ............... DOORS.start (interiorClosed, seatRoomOpen)
+ *   Hot / warm thresholds ........... DOORS.hot.warmThreshold, DOORS.hot.hotThreshold,
+ *                                     DOORS.hot.smokeThreshold, DOORS.hot.radius
+ *   Spread through closed doors ..... DOORS.spread.closedDoorSmokeFraction,
+ *                                     DOORS.spread.closedDoorFireFraction
+ *   Feel-door timing ................ DOORS.feel.duration
+ */
+export const DOORS = {
+  start: {
+    interiorClosed: true, // interior doors start CLOSED (false = start open)
+    seatRoomOpen: true, // doors on the player's own seat room start open and are never closable
+  },
+
+  interact: {
+    maxDistance: 1.6, // cells in front of the player the crosshair can reach a door
+    maxAngle: 0.6, // radians off the crosshair (about 34 degrees)
+  },
+
+  feel: {
+    duration: 0.8, // seconds the F "feel door" test takes
+    leanRoll: 0.045, // radians camera roll at the peak of the small lean
+    leanPitch: -0.045, // radians camera pitch dip at the peak of the lean
+    tintSeconds: 0.7, // seconds the warm/cool screen tint lasts after the result
+    tintOpacity: 0.32, // peak opacity of the warm/cool tint
+  },
+
+  hot: {
+    radius: 4, // cells on the far side scanned for fire or smoke
+    recheckSeconds: 1.0, // seconds between hot re-evaluations (doors can turn hot mid-round)
+    smokeThreshold: 0.35, // far-side smoke concentration above which a door counts as HOT
+    ambient: 22, // temperature reading of a cool door (no fire or smoke nearby)
+    warmThreshold: 30, // reading at or above this is WARM (amber)
+    hotThreshold: 65, // reading at or above this is HOT (red)
+    burningHeat: 100, // heat of a burning cell
+    distanceFalloff: 0.25, // share of heat lost across the full scan radius
+  },
+
+  open: {
+    swingSeconds: 0.35, // seconds for a full open or close swing of the door leaf
+    swingAngle: 1.35, // radians the leaf swings open (about 77 degrees)
+  },
+
+  spread: {
+    closedDoorSmokeFraction: 0.08, // smoke passes a closed door at this share of the normal rate
+    closedDoorFireFraction: 0.08, // fire spreads into/through a closed door at this share
+  },
+
+  hotOpen: {
+    burstAmount: 0.55, // smoke added to the player-side cell when a hot door is opened
+    burstPlayerAmount: 0.25, // extra smoke added to the player's own cell
+    flashSeconds: 0.45, // seconds of orange light through the gap
+    flashIntensity: 26, // candela at the flash peak
+    flashDistance: 8, // metres the flash light reaches
+    coughSeconds: 0.5, // cough jitter length after opening a hot door
+  },
+
+  behindSeconds: 3.0, // a close within this many seconds of passing through counts as "closed behind"
+
+  keys: { feel: 'F', open: 'E' },
+
+  strings: {
+    testing: 'TESTING DOOR...',
+    cool: 'DOOR: COOL',
+    warm: 'DOOR: WARM',
+    hot: 'DOOR: HOT, USE ANOTHER ROUTE',
+    feelDoor: 'FEEL DOOR',
+    openDoor: 'OPEN DOOR',
+    closeDoor: 'CLOSE DOOR',
+  },
+
+  colors: {
+    testing: '#8FB3C7', // steel while the hand is on the door
+    cool: '#3DFF8F', // green: safe to open
+    warm: '#FFB020', // amber: caution
+    hot: '#FF3B3B', // red: use another route
+    tintCool: 'rgba(90, 170, 220, 0.55)', // brief cool screen tint after feeling
+    tintWarm: 'rgba(255, 150, 60, 0.5)', // brief warm tint
+    tintHot: 'rgba(255, 80, 30, 0.6)', // brief hot tint
+    flash: 0xff6a1a, // orange light through the gap when a hot door opens
+    minimapClosedBar: '#8FB3C7', // steel bar across a closed doorway
+    minimapClosedWidth: 0.16, // bar thickness as a fraction of a cell
+    minimapOpenGap: '#20252C', // floor colour drawn over an open doorway
+  },
+}
+
+/**
  * In-game HUD, tactical minimap, pause panel and low-breath vignette.
  * Colours are CSS strings because this layer is DOM, not Three.js. Sizes are
  * CSS pixels; `cells` means grid cells. The sims never read this block — it
@@ -385,6 +598,8 @@ export const HUD = {
   chips: [
     { keys: ['W', 'A', 'S', 'D'], label: 'WALK', enabled: true },
     { keys: ['C'], label: 'CROUCH', enabled: true },
+    { keys: ['F'], label: 'FEEL DOOR', enabled: true },
+    { keys: ['E'], label: 'OPEN / CLOSE', enabled: true },
     { keys: ['TAB'], label: 'MAP', enabled: true },
     { keys: ['ESC'], label: 'PAUSE', enabled: true },
   ],
@@ -543,6 +758,7 @@ export const RESULT = {
     smokeThreshold: ROUND.smokeThreshold, // exposure above this counts as "in smoke"
     moveSpeed: 0.05, // cells/s: first frame above this marks the first movement
     noFireDistance: 99, // metres stored when no cell is burning
+    maxDoorEvents: 64, // preallocated slots per door-event time list
   },
 
   headline: { won: 'ESCAPED', lost: 'FAILED' },
