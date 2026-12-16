@@ -486,6 +486,155 @@ export const DOORS = {
 }
 
 /**
+ * LIFT — mechanics 3: the lift trap. 'L' cells in a map are lifts: they stay
+ * walkable, but walking into one (centre within triggerRadius) springs the
+ * trap — the doors slide open, the screen fades to black, and the round ends
+ * FAILED with endReason 'lift'. Stairs ('S' cells) stay plain floor with a
+ * stairwell look (sign + KEEP RIGHT floor decal, visual only).
+ *
+ * Quick answers:
+ *   Trigger radius ......... LIFT.triggerRadius (cells from the lift cell centre)
+ *   Fade to black .......... LIFT.fadeSeconds
+ *   Warning distance ....... LIFT.warnDistance (cells) + LIFT.warnAngle (radians
+ *                            off the crosshair)
+ *   Result reason text ..... LIFT.strings.reason
+ *   Sign / stair strings ... LIFT.strings.sign, LIFT.strings.stairs, LIFT.strings.keepRight
+ *   Look ................... LIFT.look (door sizes, steel colours, glow, sign sizes)
+ *   Minimap glyphs ......... LIFT.colors.minimapLift / minimapStairs (amber L + stairs)
+ */
+export const LIFT = {
+  triggerRadius: 0.6, // cells from the lift cell centre that springs the trap
+  fadeSeconds: 1.0, // seconds the screen fades to black before FAILED
+  warnDistance: 2.0, // cells from the lift cell centre that can show the HUD warning
+  warnAngle: 0.7, // radians off the crosshair that counts as "looking at" a lift (~40°)
+  doorOpenSeconds: 0.35, // seconds the lift doors take to slide open
+
+  strings: {
+    warning: 'LIFTS ARE NOT SAFE IN A FIRE.',
+    reason:
+      'You took the lift. Lifts can stop working or open onto the fire. Always use the stairs.',
+    sign: 'DO NOT USE IN FIRE',
+    stairs: 'STAIRS',
+    keepRight: 'KEEP RIGHT',
+  },
+
+  colors: {
+    warning: '#FFB020', // HUD warning line
+    fade: '#000000', // fade-to-black overlay
+    minimapLift: '#FFB020', // amber L glyph + outline on the minimap
+    minimapLiftFill: 'rgba(255, 176, 32, 0.12)', // faint amber fill inside the lift cell
+    minimapStairs: '#8FB3C7', // steel stairs glyph
+  },
+
+  look: {
+    // brushed-steel double doors, flush with the wall
+    doorWidth: 0.42, // metres per sliding panel (two panels span ~0.85 m)
+    doorHeight: 2.15, // metres
+    doorThickness: 0.05, // metres
+    doorSlide: 0.5, // metres each panel slides sideways when opening
+    doorColor: 0x9aa3ac, // brushed steel tint
+    doorRoughness: 0.28,
+    doorMetalness: 0.85,
+    // frame / call panel / indicator housing (added to the shared trim mesh)
+    jambWidth: 0.08,
+    frameDepth: 0.14,
+    panelSize: [0.16, 0.26, 0.035], // call-button panel (w, h, depth)
+    panelHeight: 1.15, // centre height of the call panel
+    panelSide: 0.56, // metres to the side of the door centre
+    indicatorSize: [0.5, 0.16, 0.07], // floor indicator housing above the doors
+    indicatorHeight: 2.36,
+    // warm glow from the shaft (emissive only, no real light)
+    shaftGlowColor: 0xff8a3d, // warm orange
+    shaftGlowOpacity: 0.5, // base glow strength behind the doors
+    shaftGlowWidth: 0.82, // metres
+    shaftGlowHeight: 2.05,
+    // lit arrow on the call panel + floor indicator (same emissive texture)
+    indicatorColor: 0xffb020, // amber
+    indicatorScale: 1.9, // HDR multiplier on the emissive texture
+    indicatorSizeWorld: [0.42, 0.13], // floor indicator quad (w, h)
+    callArrowSize: [0.11, 0.11], // call-button lit arrow quad (w, h)
+    // wall sign beside the doors: original pictogram + DO NOT USE IN FIRE
+    signWidth: 0.72, // metres
+    signHeight: 0.36, // metres
+    signHeightY: 1.95, // centre height on the wall
+    signSide: 1.02, // metres to the side of the door centre (beside the call panel)
+    signBrightness: 1.25, // HDR multiplier on the sign texture
+    // stairwell look for 'S' cells
+    stairSignWidth: 0.7, // metres
+    stairSignHeight: 0.3,
+    stairSignHeightY: 2.3,
+    keepRightWidth: 0.82, // metres, floor decal
+    keepRightHeight: 0.42,
+    keepRightLift: 0.012, // metres above the floor (polygon offset avoids z-fight)
+  },
+}
+
+/**
+ * BELONGINGS — mechanics 3: the laptop and bag on a small desk beside the
+ * player's seat. They glow warm white to tempt; grabbing them (E) holds the
+ * player while the round timer and the fire/smoke sims fast-forward, then the
+ * player carries them at a slightly slower walk speed.
+ *
+ * Quick answers:
+ *   Grab cost .............. BELONGINGS.penaltySeconds (round seconds lost),
+ *                            stepped in BELONGINGS.fastForwardChunk chunks
+ *                            inside the BELONGINGS.grabHoldSeconds hold
+ *   Carrying slowdown ...... BELONGINGS.carrySpeedFactor (walk speed multiplier)
+ *   Grab range ............. BELONGINGS.maxDistance (cells from the items)
+ *   Glow ................... BELONGINGS.glow (colour, pulseHz, min/max opacity, intensity)
+ */
+export const BELONGINGS = {
+  maxDistance: 1.6, // cells from the items that show the GRAB prompt / accept E
+  grabHoldSeconds: 1.2, // seconds the player is held while grabbing
+  penaltySeconds: 5, // round-timer seconds lost to the grab (fire + smoke advance the same 5 s)
+  fastForwardChunk: 0.25, // sims are stepped in chunks of this many seconds during the hold
+  carrySpeedFactor: 0.92, // walk speed multiplier after grabbing
+
+  dip: {
+    pitch: -0.2, // radians the camera pitches down at the peak of the hold
+    height: 0.32, // metres the eye drops at the peak of the hold
+  },
+
+  glow: {
+    color: 0xfff2d8, // warm white outline
+    intensity: 12.0, // HDR multiplier on the outline boxes (feeds bloom, shows through the briefing darkness)
+    haloIntensity: 5.5, // HDR multiplier on the soft floor halo around the desk
+    haloSize: [1.9, 1.5], // metres, floor halo quad (w, d)
+    haloHeight: 0.025, // metres above the floor
+    pulseHz: 1.4, // glow pulses per second
+    minOpacity: 0.45,
+    maxOpacity: 1.0,
+    thickness: 0.07, // metres the outline box is larger than the item it frames
+  },
+
+  strings: {
+    prompt: 'GRAB LAPTOP AND BAG',
+    grabbing: 'GRABBING...',
+    carrying: 'CARRYING: LAPTOP AND BAG',
+  },
+
+  colors: {
+    grabbing: '#FFB020', // amber while the player is held
+    carrying: '#FFB020', // amber carrying note
+  },
+
+  look: {
+    deskWidth: 0.78, // metres
+    deskDepth: 0.56,
+    deskHeight: 0.72,
+    deskTopColor: 0xc9b18f, // pale wood top
+    legColor: 0x8f959c, // steel legs
+    laptopBase: [0.36, 0.025, 0.26], // w, h, d
+    laptopScreen: [0.36, 0.24, 0.022],
+    laptopColor: 0x1a1d22,
+    laptopScreenColor: 0x9fb8c8, // faint lit screen
+    bagSize: [0.34, 0.24, 0.16], // w, h, d
+    bagColor: 0x3a3f47,
+    bagStrapColor: 0x23272d,
+  },
+}
+
+/**
  * In-game HUD, tactical minimap, pause panel and low-breath vignette.
  * Colours are CSS strings because this layer is DOM, not Three.js. Sizes are
  * CSS pixels; `cells` means grid cells. The sims never read this block — it
@@ -758,6 +907,7 @@ export const RESULT = {
     smokeThreshold: ROUND.smokeThreshold, // exposure above this counts as "in smoke"
     moveSpeed: 0.05, // cells/s: first frame above this marks the first movement
     noFireDistance: 99, // metres stored when no cell is burning
+    noLiftDistance: 999, // cells stored when the map has no lift cells
     maxDoorEvents: 64, // preallocated slots per door-event time list
   },
 

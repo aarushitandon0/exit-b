@@ -441,6 +441,177 @@ function makeMetalTexture() {
   })
 }
 
+// ---- belongings glow halo (mechanics 3) ------------------------------------
+
+/** Soft radial warm-white halo for the belongings floor glow. */
+function makeGlowTexture() {
+  return canvasTexture(
+    128,
+    128,
+    (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h)
+      const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2)
+      g.addColorStop(0, 'rgba(255, 245, 225, 0.95)')
+      g.addColorStop(0.45, 'rgba(255, 240, 215, 0.4)')
+      g.addColorStop(1, 'rgba(255, 235, 205, 0)')
+      ctx.fillStyle = g
+      ctx.fillRect(0, 0, w, h)
+    },
+    { repeat: false },
+  )
+}
+
+// ---- lift / stair signs (mechanics 3) --------------------------------------
+
+/** Wall sign beside lift doors: original pictogram + DO NOT USE IN FIRE. */
+function makeLiftSignTexture() {
+  return canvasTexture(
+    512,
+    256,
+    (ctx, w, h) => {
+      // dark board with a red danger border
+      ctx.fillStyle = '#0b0d10'
+      ctx.fillRect(0, 0, w, h)
+      ctx.strokeStyle = '#ff3b3b'
+      ctx.lineWidth = 10
+      ctx.strokeRect(8, 8, w - 16, h - 16)
+
+      // original pictogram (left): lift car with up/down chevrons, a flame
+      // beside it and a red prohibition slash across the car
+      const cx = 118
+      const cy = 128
+      ctx.strokeStyle = '#e8eef3'
+      ctx.lineWidth = 8
+      ctx.strokeRect(cx - 46, cy - 62, 92, 124)
+      ctx.beginPath()
+      ctx.moveTo(cx, cy - 62)
+      ctx.lineTo(cx, cy + 62)
+      ctx.stroke()
+      // up chevron (left door) and down chevron (right door)
+      ctx.lineWidth = 9
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      ctx.moveTo(cx - 30, cy - 12)
+      ctx.lineTo(cx - 16, cy - 30)
+      ctx.lineTo(cx - 2, cy - 12)
+      ctx.moveTo(cx + 2, cy + 12)
+      ctx.lineTo(cx + 16, cy + 30)
+      ctx.lineTo(cx + 30, cy + 12)
+      ctx.stroke()
+      // flame glyph at the bottom right of the car
+      ctx.fillStyle = '#ff6a1a'
+      ctx.beginPath()
+      ctx.moveTo(cx + 40, cy + 60)
+      ctx.quadraticCurveTo(cx + 14, cy + 52, cx + 28, cy + 28)
+      ctx.quadraticCurveTo(cx + 34, cy + 40, cx + 40, cy + 34)
+      ctx.quadraticCurveTo(cx + 50, cy + 44, cx + 56, cy + 34)
+      ctx.quadraticCurveTo(cx + 68, cy + 52, cx + 40, cy + 60)
+      ctx.fill()
+      // red prohibition circle + slash over the car
+      ctx.strokeStyle = '#ff3b3b'
+      ctx.lineWidth = 12
+      ctx.beginPath()
+      ctx.arc(cx, cy, 78, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(cx - 55, cy - 55)
+      ctx.lineTo(cx + 55, cy + 55)
+      ctx.stroke()
+
+      // lettering: DO NOT USE / IN FIRE
+      ctx.fillStyle = '#f4fff8'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '700 54px "JetBrains Mono", ui-monospace, monospace'
+      ctx.fillText('DO NOT USE', 352, 92)
+      ctx.fillStyle = '#ff3b3b'
+      ctx.fillText('IN FIRE', 352, 168)
+    },
+    { repeat: false },
+  )
+}
+
+/** Stairwell wall sign: STAIRS with an arrow. */
+function makeStairSignTexture() {
+  return canvasTexture(
+    512,
+    220,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#0b0d10'
+      ctx.fillRect(0, 0, w, h)
+      ctx.strokeStyle = '#3dff8f'
+      ctx.lineWidth = 8
+      ctx.strokeRect(6, 6, w - 12, h - 12)
+      ctx.fillStyle = '#f4fff8'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '700 88px "JetBrains Mono", ui-monospace, monospace'
+      ctx.fillText('STAIRS', 232, h / 2 + 4)
+      // arrow
+      ctx.strokeStyle = '#3dff8f'
+      ctx.fillStyle = '#3dff8f'
+      ctx.lineWidth = 16
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      ctx.moveTo(398, h / 2)
+      ctx.lineTo(468, h / 2)
+      ctx.moveTo(440, h / 2 - 30)
+      ctx.lineTo(470, h / 2)
+      ctx.lineTo(440, h / 2 + 30)
+      ctx.stroke()
+    },
+    { repeat: false },
+  )
+}
+
+/** Floor decal at stair cells: KEEP RIGHT with an arrow (transparent backing). */
+function makeKeepRightTexture() {
+  return canvasTexture(
+    512,
+    256,
+    (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h)
+      ctx.fillStyle = 'rgba(61, 255, 143, 0.88)'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '700 68px "JetBrains Mono", ui-monospace, monospace'
+      ctx.fillText('KEEP RIGHT', w / 2, 92)
+      // right-pointing arrow underneath
+      ctx.strokeStyle = 'rgba(61, 255, 143, 0.88)'
+      ctx.lineWidth = 20
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      ctx.moveTo(140, 184)
+      ctx.lineTo(372, 184)
+      ctx.moveTo(320, 132)
+      ctx.lineTo(376, 184)
+      ctx.lineTo(320, 236)
+      ctx.stroke()
+    },
+    { repeat: false },
+  )
+}
+
+/** Lit floor indicator / call-button arrow (amber, dark backing). */
+function makeLiftIndicatorTexture() {
+  return canvasTexture(
+    256,
+    80,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#0b0d10'
+      ctx.fillRect(0, 0, w, h)
+      ctx.fillStyle = '#ffb020'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '700 58px "JetBrains Mono", ui-monospace, monospace'
+      ctx.fillText('▲ 2', w / 2, h / 2 + 4)
+    },
+    { repeat: false },
+  )
+}
+
 // ---- loader ----------------------------------------------------------------
 
 /**
@@ -495,6 +666,11 @@ export function createTextures(renderer) {
     screen: makeScreenTexture(),
     wood: makeWoodTexture(),
     metal: makeMetalTexture(),
+    liftSign: makeLiftSignTexture(),
+    stairSign: makeStairSignTexture(),
+    keepRight: makeKeepRightTexture(),
+    liftIndicator: makeLiftIndicatorTexture(),
+    glowHalo: makeGlowTexture(),
   }
 }
 

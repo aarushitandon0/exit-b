@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { COLORS, DOORS, LIGHT, LOOK, WALL_HEIGHT } from './constants.js'
+import { COLORS, DOORS, LIFT, LIGHT, LOOK, WALL_HEIGHT } from './constants.js'
 import { createTextures, makePlanTexture } from './textures.js'
 
 const WALKABLE = new Set(['.', 'D', 'E', 'L', 'S'])
@@ -586,6 +586,261 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
     scene.add(mesh)
   }
 
+  // ---- lifts ('L' cells): brushed-steel double doors, call panel, indicator
+  // and a DO NOT USE IN FIRE sign. Emissive only — no real lights are added.
+  const Li = LIFT.look
+  const liftDoorEntries = []
+  const liftByKey = new Map()
+  const liftGlowList = []
+  const liftSignList = []
+  const liftIndicatorList = []
+  const stairSignList = []
+  const keepRightList = []
+
+  const faceOf = (f, offset = 0.52) => ({
+    x: f.wx + 0.5 + f.dir.x * offset,
+    z: f.wy + 0.5 + f.dir.z * offset,
+    rotY: Math.atan2(f.dir.x, f.dir.z),
+  })
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const ch = cells[y][x]
+      if (ch !== 'L' && ch !== 'S') continue
+      const faces = nearestWallFaces(map, { x, y }, 3)
+      const f = faces[0]
+      if (!f) continue
+      const dir = f.dir
+      const px = f.wx + 0.5 + dir.x * 0.52
+      const pz = f.wy + 0.5 + dir.z * 0.52
+      const rotY = Math.atan2(dir.x, dir.z)
+      const tx = dir.z // tangent along the wall (local +X after rotY)
+      const tz = -dir.x
+
+      if (ch === 'S') {
+        // stairwell look: STAIRS sign on the wall + KEEP RIGHT floor decal
+        stairSignList.push({ x: px, y: Li.stairSignHeightY, z: pz, rotY })
+        keepRightList.push({ x: x + 0.5, y: Li.keepRightLift, z: y + 0.5, rotZ: Math.atan2(dir.x, dir.z) })
+        continue
+      }
+
+      // lift: two sliding steel panels flush with the wall
+      const key = `${x},${y}`
+      const list = []
+      for (const side of [-1, 1]) {
+        const baseX = px + tx * side * (Li.doorWidth / 2 + 0.01)
+        const baseZ = pz + tz * side * (Li.doorWidth / 2 + 0.01)
+        const entry = { side, baseX, baseZ, tx, tz, rotY, index: liftDoorEntries.length }
+        liftDoorEntries.push(entry)
+        list.push(entry)
+      }
+      liftByKey.set(key, list)
+
+      // faint warm glow from the shaft, behind the doors
+      liftGlowList.push({
+        x: px - dir.x * 0.012,
+        y: Li.shaftGlowHeight / 2 + 0.04,
+        z: pz - dir.z * 0.012,
+        rotY,
+      })
+
+      // frame: jambs, header, call-button plate, indicator housing (shared trim)
+      const jambH = Li.doorHeight + 0.1
+      const halfW = Li.doorWidth + 0.04
+      addTrim(px + tx * halfW, jambH / 2, pz + tz * halfW, Li.jambWidth, jambH, Li.frameDepth, rotY)
+      addTrim(px - tx * halfW, jambH / 2, pz - tz * halfW, Li.jambWidth, jambH, Li.frameDepth, rotY)
+      addTrim(px, jambH + 0.02, pz, Li.doorWidth * 2 + 0.2, Li.jambWidth, Li.frameDepth, rotY)
+      addTrim(
+        px + tx * Li.panelSide + dir.x * 0.03,
+        Li.panelHeight,
+        pz + tz * Li.panelSide + dir.z * 0.03,
+        Li.panelSize[0],
+        Li.panelSize[1],
+        Li.panelSize[2],
+        rotY,
+      )
+      addTrim(px, Li.indicatorHeight, pz, Li.indicatorSize[0], Li.indicatorSize[1], Li.indicatorSize[2], rotY)
+
+      // lit floor indicator above the doors + lit arrow on the call panel
+      liftIndicatorList.push({
+        x: px + dir.x * 0.045,
+        y: Li.indicatorHeight,
+        z: pz + dir.z * 0.045,
+        rotY,
+        sx: Li.indicatorSizeWorld[0],
+        sy: Li.indicatorSizeWorld[1],
+      })
+      liftIndicatorList.push({
+        x: px + tx * Li.panelSide + dir.x * 0.05,
+        y: Li.panelHeight,
+        z: pz + tz * Li.panelSide + dir.z * 0.05,
+        rotY,
+        sx: Li.callArrowSize[0],
+        sy: Li.callArrowSize[1],
+      })
+
+      // DO NOT USE IN FIRE sign beside the doors: on the next wall cell along
+      // the same wall if there is one, else on the next nearest wall face
+      let signPos = null
+      for (const s of [1, -1]) {
+        const wx = f.wx + tx * s
+        const wy = f.wy + tz * s
+        if (wx >= 0 && wy >= 0 && wx < W && wy < H && cells[wy][wx] === '#') {
+          signPos = faceOf({ wx, wy, dir })
+          break
+        }
+      }
+      if (!signPos && faces[1]) signPos = faceOf(faces[1])
+      if (!signPos) signPos = { x: px + tx * 0.62, z: pz + tz * 0.62, rotY }
+      liftSignList.push({ x: signPos.x, y: Li.signHeightY, z: signPos.z, rotY: signPos.rotY })
+    }
+  }
+
+  // lift doors (instanced; opening updates only the two panels of that lift)
+  let liftDoors = null
+  if (liftDoorEntries.length > 0) {
+    const doorGeo = new THREE.BoxGeometry(Li.doorWidth, Li.doorHeight, Li.doorThickness)
+    const doorMat = new THREE.MeshStandardMaterial({
+      map: tex.metal,
+      color: Li.doorColor,
+      roughness: Li.doorRoughness,
+      metalness: Li.doorMetalness,
+      envMapIntensity: 0.9,
+    })
+    const doorMesh = new THREE.InstancedMesh(doorGeo, doorMat, liftDoorEntries.length)
+    for (const e of liftDoorEntries) {
+      dummy.position.set(e.baseX, Li.doorHeight / 2, e.baseZ)
+      dummy.rotation.set(0, e.rotY, 0)
+      dummy.scale.set(1, 1, 1)
+      dummy.updateMatrix()
+      doorMesh.setMatrixAt(e.index, dummy.matrix)
+    }
+    doorMesh.instanceMatrix.needsUpdate = true
+    scene.add(doorMesh)
+
+    const liftDummy = new THREE.Object3D()
+    liftDoors = {
+      mesh: doorMesh,
+      entries: liftDoorEntries,
+      /** Slide the doors of lift cell `key` ("x,y") open by 0..1. */
+      setOpen(key, amount) {
+        const list = liftByKey.get(key)
+        if (!list) return
+        const t = clamp01(amount)
+        for (const e of list) {
+          const slide = e.side * Li.doorSlide * t
+          liftDummy.position.set(
+            e.baseX + e.tx * slide,
+            Li.doorHeight / 2,
+            e.baseZ + e.tz * slide,
+          )
+          liftDummy.rotation.set(0, e.rotY, 0)
+          liftDummy.scale.set(1, 1, 1)
+          liftDummy.updateMatrix()
+          doorMesh.setMatrixAt(e.index, liftDummy.matrix)
+        }
+        doorMesh.instanceMatrix.needsUpdate = true
+      },
+    }
+  }
+
+  const makeSignInstances = (list, mat, place) => {
+    if (!list.length) return null
+    const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), mat, list.length)
+    list.forEach((p, i) => {
+      place(p)
+      dummy.updateMatrix()
+      mesh.setMatrixAt(i, dummy.matrix)
+    })
+    mesh.instanceMatrix.needsUpdate = true
+    scene.add(mesh)
+    return mesh
+  }
+
+  // warm glow from the shaft (additive emissive quad, no real light)
+  makeSignInstances(
+    liftGlowList,
+    new THREE.MeshBasicMaterial({
+      color: Li.shaftGlowColor,
+      transparent: true,
+      opacity: Li.shaftGlowOpacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+    (p) => {
+      dummy.position.set(p.x, p.y, p.z)
+      dummy.rotation.set(0, p.rotY, 0)
+      dummy.scale.set(Li.shaftGlowWidth, Li.shaftGlowHeight, 1)
+    },
+  )
+  // DO NOT USE IN FIRE signs
+  makeSignInstances(
+    liftSignList,
+    new THREE.MeshBasicMaterial({
+      map: tex.liftSign,
+      color: new THREE.Color(1, 1, 1).multiplyScalar(Li.signBrightness),
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+    (p) => {
+      dummy.position.set(p.x, p.y, p.z)
+      dummy.rotation.set(0, p.rotY, 0)
+      dummy.scale.set(Li.signWidth, Li.signHeight, 1)
+    },
+  )
+  // lit floor indicator + call-button arrow
+  makeSignInstances(
+    liftIndicatorList,
+    new THREE.MeshBasicMaterial({
+      map: tex.liftIndicator,
+      color: new THREE.Color(1, 1, 1).multiplyScalar(Li.indicatorScale),
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+    (p) => {
+      dummy.position.set(p.x, p.y, p.z)
+      dummy.rotation.set(0, p.rotY, 0)
+      dummy.scale.set(p.sx, p.sy, 1)
+    },
+  )
+  // STAIRS wall signs
+  makeSignInstances(
+    stairSignList,
+    new THREE.MeshBasicMaterial({
+      map: tex.stairSign,
+      color: new THREE.Color(1, 1, 1).multiplyScalar(Li.signBrightness),
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+    (p) => {
+      dummy.position.set(p.x, p.y, p.z)
+      dummy.rotation.set(0, p.rotY, 0)
+      dummy.scale.set(Li.stairSignWidth, Li.stairSignHeight, 1)
+    },
+  )
+  // KEEP RIGHT floor decals at stair cells
+  makeSignInstances(
+    keepRightList,
+    new THREE.MeshBasicMaterial({
+      map: tex.keepRight,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      side: THREE.DoubleSide,
+    }),
+    (p) => {
+      dummy.position.set(p.x, p.y, p.z)
+      dummy.rotation.set(-Math.PI / 2, 0, p.rotZ)
+      dummy.scale.set(Li.keepRightWidth, Li.keepRightHeight, 1)
+    },
+  )
+
   // ---- shared trim InstancedMesh (door/window/plan frames) -----------------
   if (trimInstances.length > 0) {
     const trim = new THREE.InstancedMesh(
@@ -847,5 +1102,5 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
   // start in the calm, well-lit state around the player's seat
   env.update(0, 0, seat ? { x: seat.x + 0.5, z: seat.y + 0.5 } : null, [], 0)
 
-  return { walls: bands, floor, ceiling, usualExitMark, env, doorLeaves, textures: tex }
+  return { walls: bands, floor, ceiling, usualExitMark, env, doorLeaves, liftDoors, textures: tex }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { HUD, OUTSIDE, RESULT } from './constants.js'
+import { HUD, LIFT, OUTSIDE, RESULT } from './constants.js'
 
 // All colours, sizes and timings arrive as CSS custom properties from RESULT.
 const briefingVars = {
@@ -80,6 +80,8 @@ function reasonText(result) {
       return OUTSIDE.strings.reasonAssembly
     case 're-entered':
       return OUTSIDE.strings.reasonReEntered
+    case 'lift':
+      return LIFT.strings.reason
     case 'burned':
       return RESULT.reasons.burned
     case 'no-breath':

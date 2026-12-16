@@ -5,7 +5,7 @@
 // offscreen canvas. The dynamic layer (smoke, fire, fog of war, exits, player)
 // is cheap: a few rects per cell plus a handful of shapes, redrawn ~10 Hz.
 
-import { DOORS, HUD, OUTSIDE } from './constants.js'
+import { DOORS, HUD, LIFT, OUTSIDE } from './constants.js'
 
 const WALKABLE = new Set(['.', 'D', 'E', 'L', 'S'])
 const TAU = Math.PI * 2
@@ -134,9 +134,8 @@ function drawStatic(ctx, map, view) {
     }
   }
 
-  // lift / stair glyphs, faint like a printed plan
-  ctx.fillStyle = M.labelColor
-  ctx.font = `500 ${Math.max(6, cell * 0.55)}px ${HUD.fonts.mono}`
+  // lift / stair glyphs: L cells get an amber outline + L glyph (the trap),
+  // S cells get a small steel stairs pictogram
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   for (let y = 0; y < map.height; y++) {
@@ -144,7 +143,38 @@ function drawStatic(ctx, map, view) {
     for (let x = 0; x < map.width; x++) {
       const ch = row[x]
       if (ch !== 'L' && ch !== 'S') continue
-      ctx.fillText(ch, vx(view, x + 0.5), vy(view, y + 0.5) + 0.5)
+      const px = vx(view, x)
+      const py = vy(view, y)
+      if (ch === 'L') {
+        ctx.fillStyle = LIFT.colors.minimapLiftFill
+        ctx.fillRect(px + 1, py + 1, Math.max(0, cell - 2), Math.max(0, cell - 2))
+        const inset = Math.max(1.5, cell * 0.16)
+        ctx.strokeStyle = LIFT.colors.minimapLift
+        ctx.lineWidth = Math.max(1, cell * 0.09)
+        ctx.strokeRect(px + inset, py + inset, cell - inset * 2, cell - inset * 2)
+        ctx.fillStyle = LIFT.colors.minimapLift
+        ctx.font = `600 ${Math.max(6, cell * 0.56)}px ${HUD.fonts.mono}`
+        ctx.fillText('L', px + cell / 2, py + cell / 2 + 0.5)
+      } else {
+        // stairs pictogram: four ascending steps
+        ctx.strokeStyle = LIFT.colors.minimapStairs
+        ctx.lineWidth = Math.max(1, cell * 0.09)
+        ctx.lineJoin = 'miter'
+        const x0 = px + cell * 0.2
+        const y0 = py + cell * 0.74
+        const sw = cell * 0.15
+        const sh = cell * 0.12
+        ctx.beginPath()
+        ctx.moveTo(x0, y0)
+        ctx.lineTo(x0 + sw, y0)
+        ctx.lineTo(x0 + sw, y0 - sh)
+        ctx.lineTo(x0 + sw * 2, y0 - sh)
+        ctx.lineTo(x0 + sw * 2, y0 - sh * 2)
+        ctx.lineTo(x0 + sw * 3, y0 - sh * 2)
+        ctx.lineTo(x0 + sw * 3, y0 - sh * 3)
+        ctx.lineTo(x0 + sw * 4, y0 - sh * 3)
+        ctx.stroke()
+      }
     }
   }
 

@@ -11,7 +11,7 @@ import { CROUCH, ROUND } from './constants.js'
  * timer keeps running and the assembly point is the goal). Reaching an exit no
  * longer wins by itself.
  * endReason (read-only) says why: 'reached-assembly' | 're-entered' | 'burned' |
- * 'no-breath' | 'time-up' (plus the legacy 'reached-exit' kept for old callers).
+ * 'no-breath' | 'time-up' | 'lift' (plus the legacy 'reached-exit' kept for old callers).
  */
 export class Round {
   constructor() {
@@ -88,6 +88,14 @@ export class Round {
     if (this.status === 'playing' && this.phase === 'outside') {
       this.status = 'lost'
       this.endReason = 're-entered'
+    }
+  }
+
+  /** Call when the player walks into a lift cell: lifts are a trap, FAILED. */
+  takeLift() {
+    if (this.status === 'playing') {
+      this.status = 'lost'
+      this.endReason = 'lift'
     }
   }
 }

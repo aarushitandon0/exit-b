@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-500.css'
 import '@fontsource/barlow-condensed/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
-import { DOORS, HUD, OUTSIDE, ROUND } from './constants.js'
+import { BELONGINGS, DOORS, HUD, LIFT, OUTSIDE, ROUND } from './constants.js'
 import {
   buildStaticLayer,
   createFog,
@@ -306,6 +306,9 @@ export default function Hud({
   const statusRef = useRef(null)
   const stayOutRef = useRef(null)
   const readingRef = useRef(null)
+  const liftWarnRef = useRef(null)
+  const grabRef = useRef(null)
+  const carryingRef = useRef(null)
   const stanceRef = useRef(null)
   const compassWrapRef = useRef(null)
   const chipsRef = useRef(null)
@@ -466,6 +469,30 @@ export default function Hud({
         reading.style.visibility = dr ? 'visible' : 'hidden'
       }
 
+      // lift warning (near a lift and looking at it) ----------------------
+      const liftWarn = liftWarnRef.current
+      if (liftWarn) {
+        const show = Boolean(state.liftWarning) && round.status === 'playing'
+        const text = show ? LIFT.strings.warning : ''
+        if (liftWarn.textContent !== text) liftWarn.textContent = text
+        liftWarn.style.visibility = show ? 'visible' : 'hidden'
+      }
+
+      // belongings: GRABBING... while held, CARRYING note after grabbing --
+      const grab = grabRef.current
+      if (grab) {
+        const text = state.grabReading ? BELONGINGS.strings.grabbing : ''
+        if (grab.textContent !== text) grab.textContent = text
+        grab.style.visibility = text ? 'visible' : 'hidden'
+      }
+      const carry = carryingRef.current
+      if (carry) {
+        const show = Boolean(state.carrying) && round.status === 'playing'
+        const text = show ? BELONGINGS.strings.carrying : ''
+        if (carry.textContent !== text) carry.textContent = text
+        carry.style.visibility = text ? 'visible' : 'hidden'
+      }
+
       // stance -----------------------------------------------------------
       stanceRef.current?.classList.toggle('is-crouched', Boolean(state.crouching))
 
@@ -485,7 +512,7 @@ export default function Hud({
       // minimal mode: secondary chrome dims after idleSeconds without a
       // meaningful state change (status, breath, round, timer tone, stance,
       // fire proximity, new round) — the ticking clock alone does not count
-      const signalKey = `${state.roundId}|${next.text}|${lit}|${round.status}|${timerTone(round.timeLeft)}|${state.crouching ? 1 : 0}|${state.fireNear ? 1 : 0}|${state.doorReading?.text ?? ''}|${state.stayOutWarning ? 1 : 0}`
+      const signalKey = `${state.roundId}|${next.text}|${lit}|${round.status}|${timerTone(round.timeLeft)}|${state.crouching ? 1 : 0}|${state.fireNear ? 1 : 0}|${state.doorReading?.text ?? ''}|${state.stayOutWarning ? 1 : 0}|${state.liftWarning ? 1 : 0}|${state.carrying ? 1 : 0}|${state.grabReading ? 1 : 0}`
       if (signalKey !== signalRef.current.key) {
         signalRef.current.key = signalKey
         signalRef.current.at = nowMs
@@ -557,6 +584,9 @@ export default function Hud({
     '--hud-amber': HUD.colors.amber,
     '--hud-red': HUD.colors.red,
     '--hud-stayout': OUTSIDE.colors.stayOutWarning,
+    '--hud-lift-warning': LIFT.colors.warning,
+    '--hud-grab': BELONGINGS.colors.grabbing,
+    '--hud-carrying': BELONGINGS.colors.carrying,
     '--hud-fire': HUD.colors.fire,
     '--hud-ink': HUD.colors.ink,
     '--hud-panel': HUD.colors.panel,
@@ -625,6 +655,30 @@ export default function Hud({
         <div
           className="hud-door-reading"
           ref={readingRef}
+          aria-live="polite"
+          aria-atomic="true"
+          style={{ visibility: 'hidden' }}
+        />
+
+        <div
+          className="hud-lift-warning"
+          ref={liftWarnRef}
+          aria-live="assertive"
+          aria-atomic="true"
+          style={{ visibility: 'hidden' }}
+        />
+
+        <div
+          className="hud-grab-reading"
+          ref={grabRef}
+          aria-live="polite"
+          aria-atomic="true"
+          style={{ visibility: 'hidden' }}
+        />
+
+        <div
+          className="hud-carrying"
+          ref={carryingRef}
           aria-live="polite"
           aria-atomic="true"
           style={{ visibility: 'hidden' }}

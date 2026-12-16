@@ -42,6 +42,11 @@ export function createRunLog() {
     exitIdUsed: null, // id of the exit the player left by (string) or null
     timeToAssembly: null, // seconds from the exit to the assembly point
     reEntered: false, // true if the player went back into the building after exiting
+    // lift trap + belongings (mechanics 3)
+    belongingsGrabbed: false, // true once the laptop and bag were grabbed
+    timeOfGrab: null, // round elapsed seconds when the grab started
+    liftEntered: false, // true if the player walked into a lift cell
+    closestLiftDistance: RESULT.recorder.noLiftDistance, // cells: closest the player came to a lift
   }
 
   let count = 0 // filled sample slots
@@ -70,6 +75,10 @@ export function createRunLog() {
     events.exitIdUsed = null
     events.timeToAssembly = null
     events.reEntered = false
+    events.belongingsGrabbed = false
+    events.timeOfGrab = null
+    events.liftEntered = false
+    events.closestLiftDistance = RESULT.recorder.noLiftDistance
   }
 
   /** Called when the briefing clears and the round clock starts. */
@@ -110,6 +119,21 @@ export function createRunLog() {
   }
   const markReEntered = () => {
     events.reEntered = true
+  }
+
+  // Mechanics 3 events: one-shot writes, no allocation.
+  const belongingsGrabbed = (time) => {
+    if (!events.belongingsGrabbed) {
+      events.belongingsGrabbed = true
+      events.timeOfGrab = time
+    }
+  }
+  const liftEntered = (time) => {
+    events.liftEntered = true
+  }
+  /** Call every frame with the current distance (cells) to the closest lift. */
+  const noteLiftDistance = (distance) => {
+    if (distance < events.closestLiftDistance) events.closestLiftDistance = distance
   }
 
   /**
@@ -165,6 +189,9 @@ export function createRunLog() {
     exitReached,
     assemblyReached,
     markReEntered,
+    belongingsGrabbed,
+    liftEntered,
+    noteLiftDistance,
     events,
     arrays: { time, x, z, stance, breath, exposure, fireDist },
     get count() {

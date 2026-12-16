@@ -13,16 +13,26 @@ import { createRunLog } from './runLog.js'
 import { createDoors, doorSideCells, findDoorInFront } from './doors.js'
 import { createOutsideVisuals } from './outsideVisuals.js'
 import { isOutdoorWalkable, placeAssemblyPoint } from './outside.js'
+import {
+  belongingsDistance,
+  canGrabBelongings,
+  fastForward,
+  findLiftTrigger,
+  findLookedLift,
+  nearestLiftDistance,
+} from './liftBelongings.js'
 import { clearInteraction, setInteraction } from './hudStore.js'
 import Hud from './Hud.jsx'
 import { Briefing, ResultScreen } from './EndScreens.jsx'
 import {
+  BELONGINGS,
   COLORS,
   CROUCH,
   DOORS,
   EDITOR,
   FIRE,
   HUD,
+  LIFT,
   LIGHT,
   LOOK,
   OUTSIDE,
@@ -76,6 +86,8 @@ export default function Game({ map, onExit, onNextSeat }) {
   const irritationRef = useRef(null)
   // Brief warm/cool screen tint after feeling a door.
   const doorTintRef = useRef(null)
+  // Lift trap fade-to-black overlay.
+  const liftFadeRef = useRef(null)
   // Briefing overlay (round start) and result overlay (round end). Rare state
   // changes only — the game loop never re-renders React per frame.
   const [briefing, setBriefing] = useState(true)
@@ -167,7 +179,9 @@ export default function Game({ map, onExit, onNextSeat }) {
     const outsideOpt = { margin: OUTSIDE.margin }
 
     // auto-furnisher props (blocked cells already applied to collision/BFS)
-    buildFurniture(scene, map, furnish, world.textures)
+    const furnitureFx = buildFurniture(scene, map, furnish, world.textures)
+    const belongingsFx = furnitureFx.belongings // glow pulse + hide on grab
+    const belongingsSpot = furnish.belongings // { kind, x, y, cx, cz, rot } or null
     console.log(
       `[Exit B] furnish: ${furnish.report.placed} items in ${furnish.report.rooms} rooms ` +
         `(${JSON.stringify(furnish.report.types)}), removed ${furnish.report.removed}, ` +
@@ -246,6 +260,7 @@ export default function Game({ map, onExit, onNextSeat }) {
     // ---- doors (runtime state from the map's D cells) ---------------------
     const doors = createDoors(map, map.youAreHere)
     const doorTintEl = doorTintRef.current
+    const liftFadeEl = liftFadeRef.current
 
     // ---- simulations ------------------------------------------------------
     let sim = createFireSim(map, { usualExit, doors })
@@ -289,6 +304,14 @@ export default function Game({ map, onExit, onNextSeat }) {
       hot: DOORS.colors.tintHot,
     }
 
+    // ---- mechanics 3: lift trap + belongings ------------------------------
+    let liftFade = null // { x, y, t } while the lift doors open and the screen fades
+    let liftOpen = null // { x, y, amount } last lift whose doors were slid open
+    let grabHold = null // { elapsed, ff, chunks, totalChunks } while GRABBING...
+    let grabCandidate = false // belongings are the nearer E target this frame
+    let grabbed = false // belongings already grabbed (one time only)
+    let carrying = false // carrying the laptop + bag (slower walk)
+
     // ---- fire visuals (read sim state, never write it) ---------------------
     const fireVisuals = createFireVisuals(scene, renderer)
 
@@ -330,6 +353,16 @@ export default function Game({ map, onExit, onNextSeat }) {
       lastPromptKey = ''
       clearInteraction()
       if (doorTintEl) doorTintEl.style.opacity = '0'
+      // mechanics 3 reset: close the lift doors, clear fade/hold/carrying
+      if (world.liftDoors && liftOpen) world.liftDoors.setOpen(`${liftOpen.x},${liftOpen.y}`, 0)
+      liftFade = null
+      liftOpen = null
+      grabHold = null
+      grabCandidate = false
+      grabbed = false
+      carrying = false
+      belongingsFx?.setVisible(true)
+      if (liftFadeEl) liftFadeEl.style.opacity = '0'
       round.reset()
       crouchAmount = 0
       touchedFireLogged = false
@@ -438,15 +471,32 @@ export default function Game({ map, onExit, onNextSeat }) {
         // FEEL DOOR (closed doors only): starts the short hand-on-door test
         e.preventDefault()
         if (e.repeat) return
+        if (grabHold || liftFade) return
         if (lookedDoor && lookedDoor.state === 'closed' && !feeling) {
           feeling = { door: lookedDoor, elapsed: 0 }
         }
         return
       }
       if (e.code === 'KeyE') {
-        // OPEN DOOR / CLOSE DOOR on the door in front of the player
+        // GRAB BELONGINGS when they win the prompt; otherwise OPEN / CLOSE DOOR
         e.preventDefault()
         if (e.repeat) return
+        if (grabHold || liftFade) return
+        if (grabCandidate && !grabbed) {
+          // start the grab: hold the player; the sims fast-forward in chunks
+          grabbed = true
+          grabHold = {
+            elapsed: 0,
+            ff: 0,
+            chunks: 0,
+            totalChunks: Math.max(
+              1,
+              Math.round(BELONGINGS.penaltySeconds / BELONGINGS.fastForwardChunk),
+            ),
+          }
+          runLog.belongingsGrabbed(round.elapsed)
+          return
+        }
         const door = lookedDoor
         if (!door) return
         if (door.state === 'closed') {
@@ -600,10 +650,86 @@ export default function Game({ map, onExit, onNextSeat }) {
     // ---- simulation -------------------------------------------------------
     const held = (...codes) => codes.some((c) => keys.has(c))
 
+    // One fast-forward chunk of the existing sims (belongings grab penalty):
+    // fire spreads, smoke steps, doors re-check and the round timer loses the
+    // same chunk. Called by fastForward() during the GRABBING hold.
+    const stepSimsChunk = (chunk) => {
+      if (round.status !== 'playing') return
+      doors.update(chunk, { fire: sim, smoke, playerX: player.x, playerZ: player.z })
+      doors.notePlayer(player.x, player.z, round.elapsed)
+      sim.step(chunk)
+      smoke.step(chunk, sim.burning)
+      const onFireChunk = sim.checkPlayer(player.x, player.z)
+      const eye = PLAYER.eyeHeight - crouchAmount * (PLAYER.eyeHeight - CROUCH.height)
+      const exp = smoke.exposureAt(player.x, player.z, eye)
+      round.update(chunk, { smoke: exp, crouching: crouchAmount > 0.5, burned: onFireChunk })
+    }
+
+    // Round just ended: freeze the sims and raise the result overlay over the
+    // last frame (the HUD status line keeps its ESCAPED / FAILED text).
+    const raiseResult = () => {
+      if (resultActive) return
+      resultActive = true
+      clearInteraction()
+      lastPromptKey = ''
+      setMapOpenBoth(false)
+      setPausedBoth(false)
+      setResult({
+        status: round.status,
+        endReason: round.endReason,
+        exitId: reachedExitId,
+        timeTaken: round.elapsed,
+        breathLeft: round.breath,
+        secondsInSmoke:
+          runLog.events.secondsCrouchedInSmoke + runLog.events.secondsStandingInSmoke,
+      })
+    }
+
     const update = (dt) => {
-      const forwardInput = (held(...FORWARD_KEYS) ? 1 : 0) - (held(...BACK_KEYS) ? 1 : 0)
-      const turnInput = (held(...LEFT_KEYS) ? 1 : 0) - (held(...RIGHT_KEYS) ? 1 : 0)
-      const crouching = held(...CROUCH_KEYS)
+      // ---- lift trap: doors slide open, screen fades to black, then FAILED --
+      if (liftFade) {
+        liftFade.t += dt
+        const openP = clamp01(liftFade.t / LIFT.doorOpenSeconds)
+        liftOpen.amount = openP
+        world.liftDoors?.setOpen(`${liftFade.x},${liftFade.y}`, openP)
+        if (liftFadeEl) liftFadeEl.style.opacity = clamp01(liftFade.t / LIFT.fadeSeconds).toFixed(3)
+        if (liftFade.t >= LIFT.fadeSeconds) {
+          round.takeLift()
+          runLog.liftEntered(round.elapsed)
+          liftFade = null
+        }
+        const hud = hudStateRef.current
+        hud.round = round
+        hud.fire = sim
+        hud.smoke = smoke
+        hud.player = player
+        hud.localSmoke = 0
+        hud.smokeExposure = 0
+        hud.crouching = crouchAmount > 0.5
+        hud.usualExit = usualExit
+        hud.roundId = roundId
+        hud.fireNear = false
+        hud.doors = doors
+        hud.lookedDoor = null
+        hud.doorReading = null
+        hud.assembly = assembly
+        hud.stayOutWarning = false
+        hud.liftWarning = false
+        hud.grabReading = false
+        hud.carrying = carrying
+        if (round.status !== 'playing') raiseResult()
+        return
+      }
+
+      const heldNow = grabHold !== null
+      let liftWarning = false // set by the look-at check further down
+      const forwardInput = heldNow
+        ? 0
+        : (held(...FORWARD_KEYS) ? 1 : 0) - (held(...BACK_KEYS) ? 1 : 0)
+      const turnInput = heldNow
+        ? 0
+        : (held(...LEFT_KEYS) ? 1 : 0) - (held(...RIGHT_KEYS) ? 1 : 0)
+      const crouching = !heldNow && held(...CROUCH_KEYS)
 
       // crouch eases in and out so the camera never snaps
       crouchAmount += ((crouching ? 1 : 0) - crouchAmount) * (1 - Math.exp(-CROUCH.smoothing * dt))
@@ -613,12 +739,15 @@ export default function Game({ map, onExit, onNextSeat }) {
       player.turnVel += (targetTurn - player.turnVel) * (1 - Math.exp(-PLAYER.turnSmoothing * dt))
       player.yaw += player.turnVel * dt
 
-      // walking: accelerate towards target speed, decelerate when releasing
-      const speedScale = 1 - crouchAmount * (1 - CROUCH.speedFactor)
+      // walking: accelerate towards target speed, decelerate when releasing.
+      // Carrying the laptop and bag slows the walk by BELONGINGS.carrySpeedFactor.
+      const carryScale = carrying ? BELONGINGS.carrySpeedFactor : 1
+      const speedScale = (1 - crouchAmount * (1 - CROUCH.speedFactor)) * carryScale
       const targetSpeed = forwardInput * PLAYER.speed * speedScale
       const rate = Math.abs(targetSpeed) > Math.abs(player.speed) ? PLAYER.accel : PLAYER.decel
       player.speed += (targetSpeed - player.speed) * (1 - Math.exp(-rate * dt))
       if (targetSpeed === 0 && Math.abs(player.speed) < 0.005) player.speed = 0
+      if (heldNow) player.speed = 0 // held in place while grabbing
 
       const fwdX = -Math.sin(player.yaw)
       const fwdZ = -Math.cos(player.yaw)
@@ -643,28 +772,71 @@ export default function Game({ map, onExit, onNextSeat }) {
       const onExitCell = inBuilding && map.cells[cellY][cellX] === 'E'
       const outdoorCell = isOutdoorWalkable(map, cellX, cellY)
 
-      // doors: swing animation, hot re-check (~1 Hz), pass-through tracking
-      doors.update(dt, { fire: sim, smoke, playerX: player.x, playerZ: player.z })
-      doors.notePlayer(player.x, player.z, round.elapsed)
-      syncDoorLeaves()
-
-      // fire spreads on its own clock
-      sim.step(dt)
-      const onFire = sim.checkPlayer(player.x, player.z)
-      if (onFire && !touchedFireLogged) {
-        touchedFireLogged = true
-        console.log('[Exit B] playerTouchedFire = true')
-      }
-
-      // smoke trails the fire, then thickens. The HUD/minimap still read the
-      // per-cell concentration; breath and visibility read what the player's
-      // head is actually in at eye height (crouching puts you under the layer).
-      smoke.step(dt, sim.burning)
-      const localSmoke = smoke.concentrationAtWorld(player.x, player.z)
       const eyeHeight = PLAYER.eyeHeight - crouchAmount * (PLAYER.eyeHeight - CROUCH.height)
-      const smokeExposure = smoke.exposureAt(player.x, player.z, eyeHeight)
+      let onFire = false
+      let localSmoke = 0
+      let smokeExposure = 0
+      let grabDip = 0
 
-      round.update(dt, { smoke: smokeExposure, crouching: crouchAmount > 0.5, burned: onFire })
+      if (grabHold) {
+        // GRABBING...: the player is held; the round timer loses
+        // BELONGINGS.penaltySeconds while fire and smoke advance by the same
+        // amount, stepped in 0.25 s chunks inside this one hold.
+        grabHold.elapsed += dt
+        const holdP = clamp01(grabHold.elapsed / BELONGINGS.grabHoldSeconds)
+        grabDip = Math.sin(holdP * Math.PI)
+        const chunk = BELONGINGS.fastForwardChunk
+        grabHold.ff += dt * (BELONGINGS.penaltySeconds / BELONGINGS.grabHoldSeconds)
+        while (
+          grabHold.ff >= chunk &&
+          grabHold.chunks < grabHold.totalChunks &&
+          round.status === 'playing'
+        ) {
+          stepSimsChunk(chunk)
+          grabHold.ff -= chunk
+          grabHold.chunks += 1
+        }
+        if (grabHold.elapsed >= BELONGINGS.grabHoldSeconds) {
+          // pay any remainder so the full penalty is always applied
+          if (round.status === 'playing' && grabHold.chunks < grabHold.totalChunks) {
+            fastForward(
+              (grabHold.totalChunks - grabHold.chunks) * chunk,
+              chunk,
+              stepSimsChunk,
+            )
+            grabHold.chunks = grabHold.totalChunks
+          }
+          grabHold = null
+          carrying = true
+          belongingsFx?.setVisible(false) // the items vanish
+        }
+        syncDoorLeaves()
+        onFire = sim.checkPlayer(player.x, player.z)
+        localSmoke = smoke.concentrationAtWorld(player.x, player.z)
+        smokeExposure = smoke.exposureAt(player.x, player.z, eyeHeight)
+      } else {
+        // doors: swing animation, hot re-check (~1 Hz), pass-through tracking
+        doors.update(dt, { fire: sim, smoke, playerX: player.x, playerZ: player.z })
+        doors.notePlayer(player.x, player.z, round.elapsed)
+        syncDoorLeaves()
+
+        // fire spreads on its own clock
+        sim.step(dt)
+        onFire = sim.checkPlayer(player.x, player.z)
+        if (onFire && !touchedFireLogged) {
+          touchedFireLogged = true
+          console.log('[Exit B] playerTouchedFire = true')
+        }
+
+        // smoke trails the fire, then thickens. The HUD/minimap still read the
+        // per-cell concentration; breath and visibility read what the player's
+        // head is actually in at eye height (crouching puts you under the layer).
+        smoke.step(dt, sim.burning)
+        localSmoke = smoke.concentrationAtWorld(player.x, player.z)
+        smokeExposure = smoke.exposureAt(player.x, player.z, eyeHeight)
+
+        round.update(dt, { smoke: smokeExposure, crouching: crouchAmount > 0.5, burned: onFire })
+      }
 
       // ---- exit → outside phase → assembly point / stay-out rule ----------
       let stayOutWarning = false
@@ -716,6 +888,22 @@ export default function Game({ map, onExit, onNextSeat }) {
         }
       }
 
+      // ---- lift trap: stepping into an 'L' cell (within triggerRadius of its
+      // centre) starts the door slide + fade to black; the round ends 'lift' --
+      if (
+        round.status === 'playing' &&
+        round.phase === 'inside' &&
+        !grabHold &&
+        findLiftTrigger(map, player.x, player.z)
+      ) {
+        const trig = findLiftTrigger(map, player.x, player.z)
+        liftFade = { x: trig.x, y: trig.y, t: 0 }
+        liftOpen = { x: trig.x, y: trig.y, amount: 0 }
+        grabCandidate = false
+        clearInteraction()
+        lastPromptKey = ''
+      }
+
       // smooth "how outdoors are we" for the faint outdoor night fog
       outdoorAmount += ((outdoorCell ? 1 : 0) - outdoorAmount) * (1 - Math.exp(-4 * dt))
 
@@ -746,6 +934,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       }
 
       // read-only run recorder for the later debrief (preallocated, no allocs)
+      runLog.noteLiftDistance(nearestLiftDistance(map, player.x, player.z))
       runLog.update(
         dt,
         round.elapsed,
@@ -760,22 +949,7 @@ export default function Game({ map, onExit, onNextSeat }) {
 
       // round just ended: freeze the sims and raise the result overlay over
       // the last frame (the HUD status line keeps its ESCAPED / FAILED text)
-      if (round.status !== 'playing' && !resultActive) {
-        resultActive = true
-        clearInteraction()
-        lastPromptKey = ''
-        setMapOpenBoth(false)
-        setPausedBoth(false)
-        setResult({
-          status: round.status,
-          endReason: round.endReason,
-          exitId: reachedExitId,
-          timeTaken: round.elapsed,
-          breathLeft: round.breath,
-          secondsInSmoke:
-            runLog.events.secondsCrouchedInSmoke + runLog.events.secondsStandingInSmoke,
-        })
-      }
+      if (round.status !== 'playing') raiseResult()
 
       // HUD reads these refs at its own 10 Hz pace — never through React state
       const hud = hudStateRef.current
@@ -793,6 +967,9 @@ export default function Game({ map, onExit, onNextSeat }) {
       hud.lookedDoor = lookedDoor
       hud.assembly = assembly
       hud.stayOutWarning = stayOutWarning
+      hud.liftWarning = false // updated below once the look-at check has run
+      hud.grabReading = grabHold !== null
+      hud.carrying = carrying
 
       logTimer += dt
       if (logTimer >= ROUND.logInterval) {
@@ -878,10 +1055,31 @@ export default function Game({ map, onExit, onNextSeat }) {
       }
       hudStateRef.current.doorReading = reading
 
-      // interaction prompt (only touch the store when the prompt changes)
+      // lift warning: within LIFT.warnDistance of a lift and looking at it
+      const lookedLift = findLookedLift(map, player.x, player.z, player.yaw)
+      liftWarning = Boolean(lookedLift) && round.status === 'playing' && round.phase === 'inside'
+      hudStateRef.current.liftWarning = liftWarning
+
+      // interaction prompt (only touch the store when the prompt changes).
+      // E priority: if a door and the belongings are both in range, the nearer
+      // one wins the prompt.
       let promptKey = ''
       let prompt = null
-      if (looked) {
+      grabCandidate = false
+      const grabInRange =
+        !grabbed &&
+        !grabHold &&
+        round.status === 'playing' &&
+        canGrabBelongings(belongingsSpot, player.x, player.z)
+      const belDist = grabInRange ? belongingsDistance(belongingsSpot, player.x, player.z) : Infinity
+      const doorDist = looked
+        ? Math.hypot(looked.x + 0.5 - player.x, looked.y + 0.5 - player.z)
+        : Infinity
+      if (grabInRange && belDist <= doorDist) {
+        grabCandidate = true
+        prompt = { key: 'E', label: BELONGINGS.strings.prompt }
+        promptKey = `${prompt.key}|${prompt.label}`
+      } else if (looked) {
         if (looked.state === 'closed') {
           prompt = !looked.feltByPlayer
             ? { key: DOORS.keys.feel, label: DOORS.strings.feelDoor }
@@ -923,11 +1121,14 @@ export default function Game({ map, onExit, onNextSeat }) {
       const bob =
         Math.sin(player.bobPhase) * PLAYER.bobStrength * speedRatio * (1 - 0.6 * crouchAmount)
 
-      const eyeY = eyeHeight
+      // camera dip while GRABBING... (grabDip is 0 outside the hold)
+      const dipY = grabDip * BELONGINGS.dip.height
+      const dipPitch = grabDip * BELONGINGS.dip.pitch
+      const eyeY = eyeHeight - dipY
 
       camera.position.set(player.x, eyeY + bob, player.z)
       camera.rotation.set(
-        player.pitch + coughPitch + lean * DOORS.feel.leanPitch,
+        player.pitch + coughPitch + lean * DOORS.feel.leanPitch + dipPitch,
         player.yaw + coughYaw,
         lean * DOORS.feel.leanRoll,
       )
@@ -1001,6 +1202,15 @@ export default function Game({ map, onExit, onNextSeat }) {
       raf = requestAnimationFrame(frame)
       const rawDt = clock.getDelta()
       const dt = Math.min(rawDt, 0.05)
+      // belongings glow pulse: runs even during the briefing so the warm-white
+      // outline reads through the dark overlay
+      if (belongingsFx) {
+        const g = BELONGINGS.glow
+        const pulse = 0.5 + 0.5 * Math.sin((performance.now() / 1000) * g.pulseHz * Math.PI * 2)
+        const op = g.minOpacity + (g.maxOpacity - g.minOpacity) * pulse
+        belongingsFx.glowMat.opacity = op
+        if (belongingsFx.haloMat) belongingsFx.haloMat.opacity = op
+      }
       // paused: keep consuming time so resume does not jump, freeze sims
       if (pausedRef.current) return
       // briefing: sims, fire, smoke and the timer stay frozen; the scene still
@@ -1077,6 +1287,7 @@ export default function Game({ map, onExit, onNextSeat }) {
     '--hud-vignette-pulse-max': HUD.vignette.pulseMaxOpacity,
     '--hud-vignette-red': HUD.vignette.red,
     '--smoke-irritation': SMOKE_VIS.feel.irritationTint,
+    '--lift-fade': LIFT.colors.fade,
   }
 
   return (
@@ -1087,6 +1298,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       <div className="vignette-fire" aria-hidden="true" />
       <div className="smoke-irritation" ref={irritationRef} aria-hidden="true" />
       <div className="door-tint" ref={doorTintRef} aria-hidden="true" />
+      <div className="lift-fade" ref={liftFadeRef} aria-hidden="true" />
       <Hud
         map={map}
         stateRef={hudStateRef}

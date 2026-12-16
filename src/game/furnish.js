@@ -4,8 +4,9 @@
 // every exit and every room stays reachable. Nothing is written to the map JSON.
 
 import * as THREE from 'three'
-import { LOOK } from './constants.js'
+import { BELONGINGS, LOOK } from './constants.js'
 import { seatsOf } from '../maps/seats.js'
+import { placeBelongings } from './liftBelongings.js'
 
 // Building type biases room guessing and props. 'auto' (or absent) keeps the
 // original size/shape guess. To add a fourth type: add it to EDITOR.buildingTypes
@@ -718,12 +719,22 @@ export function furnishMap(map) {
     result = validate()
   }
 
+  // ---- belongings (mechanics 3): laptop + bag on a small desk beside the
+  // player's seat, or non-blocking clutter on the floor beside it when no
+  // adjacent cell can be blocked without cutting a route -------------------
+  const belongings = placeBelongings(map, blocked, seats)
+  if (belongings && belongings.kind === 'desk') {
+    blocked[idx(map, belongings.x, belongings.y)] = 1
+  }
+
   // ---- non-blocking clutter: floor papers, bags, soot stains ----------------
   const clutter = []
   const freeFloor = []
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      if (cells[y][x] === '.' && !blocked[idx(map, x, y)]) freeFloor.push({ x, y })
+      if (cells[y][x] !== '.' || blocked[idx(map, x, y)]) continue
+      if (belongings && belongings.x === x && belongings.y === y) continue
+      freeFloor.push({ x, y })
     }
   }
   const roomAt = new Map()
@@ -776,9 +787,10 @@ export function furnishMap(map) {
     aislesKept: result.aislesOk,
     reachableExits: result.seats[0]?.reachableExits ?? [],
     seats: result.seats,
+    belongings: belongings ? { kind: belongings.kind, x: belongings.x, y: belongings.y } : null,
   }
 
-  return { blocked, items, clutter, wallDecor, rooms, report }
+  return { blocked, items, clutter, wallDecor, rooms, report, belongings }
 }
 
 // ---- meshes ----------------------------------------------------------------
@@ -1198,5 +1210,139 @@ export function buildFurniture(scene, map, furnish, textures) {
     { cast: false, receive: false },
   )
 
-  return { meshes }
+  // 10. belongings (mechanics 3): laptop + bag on a small desk (or on the
+  // floor) beside the seat, plus a pulsing warm-white emissive outline.
+  // Two extra instanced meshes (solid items + glow) so grabbing can hide them.
+  let belongingsHandle = null
+  const bel = furnish.belongings
+  if (bel) {
+    const B = BELONGINGS.look
+    const rot = bel.rot ?? 0
+    const cos = Math.cos(rot)
+    const sin = Math.sin(rot)
+    const cx = bel.cx
+    const cz = bel.cz
+    // local (lx, lz) -> world offset rotated around the spot centre
+    const off = (lx, lz) => ({ x: cx + lx * cos + lz * sin, z: cz - lx * sin + lz * cos })
+    const solidList = []
+    const glowList = []
+    const solidBox = (lx, y0, lz, sx, sy, sz, color) => {
+      const p = off(lx, lz)
+      solidList.push({ x: p.x, y: y0 + sy / 2, z: p.z, sx, sy, sz, rot, color })
+    }
+    const glowBox = (lx, y0, lz, sx, sy, sz) => {
+      const p = off(lx, lz)
+      const t = BELONGINGS_THICKNESS * 2
+      glowList.push({ x: p.x, y: y0 + sy / 2, z: p.z, sx: sx + t, sy: sy + t, sz: sz + t, rot })
+    }
+    const BELONGINGS_THICKNESS = BELONGINGS.glow.thickness
+    let topY = 0
+    if (bel.kind === 'desk') {
+      const H = B.deskHeight
+      solidBox(0, H - 0.045, 0, B.deskWidth, 0.045, B.deskDepth, B.deskTopColor)
+      for (const [lx, lz] of [
+        [-0.33, -0.22],
+        [0.33, -0.22],
+        [-0.33, 0.22],
+        [0.33, 0.22],
+      ]) {
+        solidBox(lx, 0, lz, 0.045, H - 0.045, 0.045, B.legColor)
+      }
+      glowBox(0, H - 0.045, 0, B.deskWidth, 0.045, B.deskDepth)
+      topY = H
+    }
+    // laptop: base + upright screen at the back
+    const [lw, lh, ld] = B.laptopBase
+    solidBox(-0.16, topY, 0.06, lw, lh, ld, B.laptopColor)
+    glowBox(-0.16, topY, 0.06, lw, lh, ld)
+    const [sw, sh, sd] = B.laptopScreen
+    solidBox(-0.16, topY + lh, -0.07, sw, sh, sd, B.laptopScreenColor)
+    glowBox(-0.16, topY + lh, -0.07, sw, sh, sd)
+    // bag beside the laptop
+    const [bw, bh, bd] = B.bagSize
+    solidBox(0.2, topY, 0.04, bw, bh, bd, B.bagColor)
+    glowBox(0.2, topY, 0.04, bw, bh, bd)
+
+    const solidMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.58, metalness: 0.18 }),
+      solidList.length,
+    )
+    solidList.forEach((p, i) => {
+      dummy.position.set(p.x, p.y, p.z)
+      dummy.rotation.set(0, p.rot, 0)
+      dummy.scale.set(p.sx, p.sy, p.sz)
+      dummy.updateMatrix()
+      solidMesh.setMatrixAt(i, dummy.matrix)
+      color.setHex(p.color)
+      solidMesh.setColorAt(i, color)
+    })
+    solidMesh.instanceMatrix.needsUpdate = true
+    if (solidMesh.instanceColor) solidMesh.instanceColor.needsUpdate = true
+    solidMesh.castShadow = true
+    solidMesh.receiveShadow = true
+    scene.add(solidMesh)
+
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(BELONGINGS.glow.color).multiplyScalar(BELONGINGS.glow.intensity),
+      transparent: true,
+      opacity: BELONGINGS.glow.maxOpacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
+    const glowMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      glowMat,
+      glowList.length,
+    )
+    glowList.forEach((p, i) => {
+      dummy.position.set(p.x, p.y, p.z)
+      dummy.rotation.set(0, p.rot, 0)
+      dummy.scale.set(p.sx, p.sy, p.sz)
+      dummy.updateMatrix()
+      glowMesh.setMatrixAt(i, dummy.matrix)
+    })
+    glowMesh.instanceMatrix.needsUpdate = true
+    glowMesh.castShadow = false
+    glowMesh.receiveShadow = false
+    scene.add(glowMesh)
+
+    // soft warm floor halo around the desk/items (reads through the briefing darkness)
+    const haloMat = new THREE.MeshBasicMaterial({
+      map: textures.glowHalo,
+      color: new THREE.Color(BELONGINGS.glow.color).multiplyScalar(BELONGINGS.glow.haloIntensity),
+      transparent: true,
+      opacity: BELONGINGS.glow.maxOpacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      side: THREE.DoubleSide,
+    })
+    const haloMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), haloMat)
+    haloMesh.position.set(cx, BELONGINGS.glow.haloHeight, cz)
+    haloMesh.rotation.x = -Math.PI / 2
+    haloMesh.scale.set(BELONGINGS.glow.haloSize[0], BELONGINGS.glow.haloSize[1], 1)
+    scene.add(haloMesh)
+
+    belongingsHandle = {
+      glowMat,
+      haloMat,
+      glowMesh,
+      haloMesh,
+      solidMesh,
+      visible: true,
+      setVisible(v) {
+        this.visible = Boolean(v)
+        solidMesh.visible = this.visible
+        glowMesh.visible = this.visible
+        haloMesh.visible = this.visible
+      },
+    }
+  }
+
+  return { meshes, belongings: belongingsHandle }
 }

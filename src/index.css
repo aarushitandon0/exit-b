@@ -149,6 +149,17 @@ body {
   mix-blend-mode: soft-light;
 }
 
+/* lift trap: fade to black over LIFT.fadeSeconds before FAILED (opacity
+   driven per frame from Game.jsx) */
+.lift-fade {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  background: var(--lift-fade, #000000);
+}
+
 /* ---------------------------------------------------------------------------
    In-game HUD. Every colour, size and threshold comes from HUD in
    constants.js and arrives here as a custom property. Flat 1 px lines, corner
@@ -289,6 +300,33 @@ body {
   min-height: 1.2em;
   color: var(--hud-stayout);
   animation: hud-flicker var(--hud-status-flicker) linear infinite;
+}
+
+.hud-lift-warning {
+  font-size: var(--hud-status-size);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  min-height: 1.2em;
+  color: var(--hud-lift-warning, #ffb020);
+}
+
+.hud-grab-reading {
+  font-size: var(--hud-status-size);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  min-height: 1.2em;
+  color: var(--hud-grab, #ffb020);
+}
+
+.hud-carrying {
+  font-size: var(--hud-label-size);
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  line-height: 1.2;
+  min-height: 1.2em;
+  color: var(--hud-carrying, #ffb020);
 }
 
 .hud-floor {
