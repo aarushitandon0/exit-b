@@ -6,7 +6,7 @@
 // Preallocates every array up front; update() takes positional numbers and
 // allocates nothing, so it is safe to call every frame from the game loop.
 
-import { NPC, RESULT } from './constants.js'
+import { DEBRIEF, NPC, RESULT } from './constants.js'
 
 export function createRunLog() {
   const cap = RESULT.recorder.maxSamples
@@ -21,6 +21,15 @@ export function createRunLog() {
   const fireDist = new Float32Array(cap) // metres to nearest burning cell
 
   const maxDoorEvents = RESULT.recorder.maxDoorEvents
+  // Fire / smoke growth timeline for the debrief replay (one record per cell,
+  // written the first time the cell ignites / crosses the smoke threshold).
+  const maxTimelineCells = DEBRIEF.recorder.maxTimelineCells
+  const fireCellX = new Int16Array(maxTimelineCells)
+  const fireCellY = new Int16Array(maxTimelineCells)
+  const fireCellTime = new Float32Array(maxTimelineCells)
+  const smokeCellX = new Int16Array(maxTimelineCells)
+  const smokeCellY = new Int16Array(maxTimelineCells)
+  const smokeCellTime = new Float32Array(maxTimelineCells)
   const events = {
     alarmStartTime: 0, // round elapsed seconds when the alarm starts (briefing end)
     firstMovementTime: null, // round elapsed seconds of first movement
@@ -56,6 +65,16 @@ export function createRunLog() {
     npcsDown: 0, // NPCs that became NOT RESPONDING
     bumps: 0, // player–NPC touches that caused a bump slowdown
     npcStartMoveTimes: new Float32Array(NPC.count.max).fill(-1), // per NPC: round time they started moving (-1 = never)
+    npcTotal: 0, // number of coworkers on the map this round (0 = none)
+    // debrief replay timelines (mechanics 5): growth of fire and smoke
+    fireCells: 0, // filled slots in fireCellX/Y/Time
+    smokeCells: 0, // filled slots in smokeCellX/Y/Time
+    fireCellX, // grid x of each burning cell
+    fireCellY, // grid y of each burning cell
+    fireCellTime, // round elapsed seconds when that cell ignited
+    smokeCellX, // grid x of each cell that crossed the smoke threshold
+    smokeCellY, // grid y of each cell that crossed the smoke threshold
+    smokeCellTime, // round elapsed seconds when that cell first got smoky
   }
 
   let count = 0 // filled sample slots
@@ -96,6 +115,9 @@ export function createRunLog() {
     events.npcsDown = 0
     events.bumps = 0
     events.npcStartMoveTimes.fill(-1)
+    events.npcTotal = 0
+    events.fireCells = 0
+    events.smokeCells = 0
   }
 
   /** Called when the briefing clears and the round clock starts. */
@@ -178,6 +200,29 @@ export function createRunLog() {
     if (index < 0 || index >= NPC.count.max) return
     if (events.npcStartMoveTimes[index] < 0) events.npcStartMoveTimes[index] = time
   }
+  /** Number of coworkers created on this map (call once per round). */
+  const setNpcCount = (n) => {
+    events.npcTotal = Math.max(0, n | 0)
+  }
+
+  // Debrief replay timelines: rare one-shot writes into preallocated arrays,
+  // no allocation in the hot path.
+  const fireIgnited = (x, y, time) => {
+    const i = events.fireCells
+    if (i >= maxTimelineCells) return
+    fireCellX[i] = x
+    fireCellY[i] = y
+    fireCellTime[i] = time
+    events.fireCells = i + 1
+  }
+  const smokeReached = (x, y, time) => {
+    const i = events.smokeCells
+    if (i >= maxTimelineCells) return
+    smokeCellX[i] = x
+    smokeCellY[i] = y
+    smokeCellTime[i] = time
+    events.smokeCells = i + 1
+  }
 
   /**
    * Call once per simulated frame while the round is playing.
@@ -242,6 +287,9 @@ export function createRunLog() {
     npcDown,
     bump,
     npcStartedMoving,
+    setNpcCount,
+    fireIgnited,
+    smokeReached,
     events,
     arrays: { time, x, z, stance, breath, exposure, fireDist },
     get count() {

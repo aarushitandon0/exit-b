@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-500.css'
 import '@fontsource/barlow-condensed/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
-import { BELONGINGS, DOORS, HUD, LIFT, NPC, OUTSIDE, ROUND } from './constants.js'
+import { ABOUT, BELONGINGS, DOORS, HOWTO, HUD, LIFT, NPC, OUTSIDE, ROUND } from './constants.js'
 import {
   buildStaticLayer,
   createFog,
@@ -217,7 +217,7 @@ function MapOverlay({ map, stateRef }) {
 }
 
 /** Esc pause panel: freezes the round until Resume / Restart / Back. */
-function PausePanel({ mode, onResume, onRestart, onBack, onModeChange }) {
+function PausePanel({ mode, onResume, onRestart, onBack, onModeChange, onHowToPlay, onAbout }) {
   const resumeRef = useRef(null)
   useEffect(() => {
     resumeRef.current?.focus()
@@ -246,6 +246,13 @@ function PausePanel({ mode, onResume, onRestart, onBack, onModeChange }) {
           </button>
           <button type="button" className="pause-btn" onClick={onRestart}>
             {HUD.pause.restart}
+          </button>
+          <button type="button" className="pause-btn" onClick={onHowToPlay}>
+            {HOWTO.strings.pauseButton}
+            <span className="pause-btn-key">{HOWTO.strings.keyHint}</span>
+          </button>
+          <button type="button" className="pause-btn" onClick={onAbout}>
+            {ABOUT.strings.pauseButton}
           </button>
           <button type="button" className="pause-btn" onClick={onBack}>
             {HUD.pause.back}
@@ -290,6 +297,8 @@ export default function Hud({
   onRestart,
   onBackToMenu,
   onModeChange,
+  onHowToPlay,
+  onAbout,
 }) {
   const [small, setSmall] = useState(
     () => window.matchMedia(`(max-width: ${HUD.map.breakpoint - 1}px)`).matches,
@@ -772,6 +781,8 @@ export default function Hud({
           onRestart={onRestart}
           onBack={onBackToMenu}
           onModeChange={onModeChange}
+          onHowToPlay={onHowToPlay}
+          onAbout={onAbout}
         />
       )}
     </div>

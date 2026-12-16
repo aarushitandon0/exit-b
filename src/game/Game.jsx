@@ -24,25 +24,35 @@ import {
 import { createNpcSystem } from './npc.js'
 import { createNpcVisuals } from './npcVisuals.js'
 import { clearInteraction, setInteraction, setTeam } from './hudStore.js'
+import { findBestRoute } from './bestRoute.js'
+import { buildDebrief } from './debrief.js'
+import { audio, panFor } from './audio.js'
 import Hud from './Hud.jsx'
 import { Briefing, ResultScreen } from './EndScreens.jsx'
+import Debrief from './Debrief.jsx'
+import HowToPlay from './HowToPlay.jsx'
+import { GameErrorCard, hasWebGL } from './ErrorBoundary.jsx'
 import {
   BELONGINGS,
   COLORS,
   CROUCH,
+  DEBRIEF,
   DOORS,
   EDITOR,
   FIRE,
+  HOWTO,
   HUD,
   LIFT,
   LIGHT,
   LOOK,
   NPC,
   OUTSIDE,
+  PERF,
   PLAYER,
   RESULT,
   ROUND,
   SMOKE_VIS,
+  SOUND,
 } from './constants.js'
 
 /** Map mode from localStorage: 'training' (default) or 'real'. */
@@ -74,7 +84,7 @@ const CAPTURED = new Set([
   ...CROUCH_KEYS,
 ])
 
-export default function Game({ map, onExit, onNextSeat }) {
+export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample }) {
   const hostRef = useRef(null)
   // Auto-furnish once per map (deterministic, runtime only). Attached to the
   // map object so the minimap can draw furniture cells; never written to JSON.
@@ -95,6 +105,42 @@ export default function Game({ map, onExit, onNextSeat }) {
   // changes only — the game loop never re-renders React per frame.
   const [briefing, setBriefing] = useState(true)
   const [result, setResult] = useState(null)
+  // Debrief screen (built on demand when SEE DEBRIEF / D is pressed).
+  const [showDebrief, setShowDebrief] = useState(false)
+  const [debrief, setDebrief] = useState(null)
+  const showDebriefRef = useRef(false)
+  const lastResultRef = useRef(null)
+  // Audio mute state (mirrors audio.js; key M / the HUD speaker button toggle it)
+  const [muted, setMuted] = useState(() => audio.isMuted())
+  // HOW TO PLAY card: shown once before the first round, then from pause / ?
+  const [howTo, setHowTo] = useState(() => {
+    try {
+      return window.localStorage.getItem(HOWTO.storageKey) !== '1'
+    } catch {
+      return true
+    }
+  })
+  const [howToFirstTime, setHowToFirstTime] = useState(() => {
+    try {
+      return window.localStorage.getItem(HOWTO.storageKey) !== '1'
+    } catch {
+      return true
+    }
+  })
+  const howToRef = useRef(howTo)
+  const setHowToBoth = useCallback((v) => {
+    howToRef.current = v
+    setHowTo(v)
+  }, [])
+  // F3 performance overlay (off by default) + WebGL availability
+  const [perfOpen, setPerfOpen] = useState(false)
+  const perfOpenRef = useRef(false)
+  const perfFpsRef = useRef(null)
+  const perfMsRef = useRef(null)
+  const perfCallsRef = useRef(null)
+  const perfQualityRef = useRef(null)
+  const perfNpcsRef = useRef(null)
+  const [webglMissing, setWebglMissing] = useState(() => !hasWebGL())
 
   // ---- pause / map overlay / map mode (React state changes are rare) ------
   const [paused, setPaused] = useState(false)
@@ -109,10 +155,15 @@ export default function Game({ map, onExit, onNextSeat }) {
   const setPausedBoth = useCallback((v) => {
     pausedRef.current = v
     setPaused(v)
+    audio.setPaused(v)
   }, [])
   const setMapOpenBoth = useCallback((v) => {
     mapOpenRef.current = v
     setMapOpen(v)
+  }, [])
+  const setShowDebriefBoth = useCallback((v) => {
+    showDebriefRef.current = v
+    setShowDebrief(v)
   }, [])
   const changeMode = useCallback((next) => {
     const v = next === 'real' ? 'real' : 'training'
@@ -129,8 +180,20 @@ export default function Game({ map, onExit, onNextSeat }) {
     const host = hostRef.current
     if (!host) return
 
+    if (!hasWebGL()) {
+      setWebglMissing(true)
+      return
+    }
+
     // ---- renderer / scene -------------------------------------------------
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    let renderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    } catch (err) {
+      console.error('[Exit B] WebGL renderer could not start:', err)
+      setWebglMissing(true)
+      return
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = LOOK.light.exposure
@@ -250,6 +313,31 @@ export default function Game({ map, onExit, onNextSeat }) {
     let resultActive = false
     let reachedExitId = null
 
+    // ---- audio (stage 1: synthesised Web Audio, src/game/audio.js) ---------
+    // The graph is created on the first user gesture; the landing page and the
+    // pause panel are silent. `audioState` is filled by update() every frame.
+    audio.bindGestures()
+    audio.setActive(true)
+    audio.resetRound()
+    audio.startBriefing()
+    const unsubscribeMute = audio.onMuteChange(setMuted)
+    const audioState = {
+      phase: 'briefing',
+      elapsed: 0,
+      x: spawn.x,
+      z: spawn.z,
+      yaw: 0,
+      speed: 0,
+      crouching: false,
+      outdoor: 0,
+      fireDist: RESULT.recorder.noFireDistance,
+      fireX: 0,
+      fireZ: 0,
+      breath: 1,
+      exposure: 0,
+    }
+    const panTo = (x, z, scale) => panFor(player.x, player.z, player.yaw, x, z, scale)
+
     /** Briefing cleared (timed out or skipped): the round clock starts now. */
     const endBriefing = () => {
       if (!briefingActive) return
@@ -258,6 +346,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       // the alarm arc (env.update) and the round timer both read round.elapsed,
       // which stays 0 until the briefing ends
       runLog.startAlarm(0)
+      audioState.phase = 'playing'
+      audio.endBriefing()
     }
 
     // ---- doors (runtime state from the map's D cells) ---------------------
@@ -288,6 +378,28 @@ export default function Game({ map, onExit, onNextSeat }) {
         onAlertedByShout: () => runLog.npcAlertedByShout(),
       },
     })
+
+    // Debrief replay timelines: record each cell's first ignition / smoke
+    // crossing time into the run recorder's preallocated arrays (no allocs).
+    runLog.setNpcCount(npcs.npcs.length)
+    let loggedFireCount = 0
+    const smokeSeen = new Uint8Array(map.width * map.height)
+    const logSimTimeline = (time) => {
+      while (loggedFireCount < sim.burning.length) {
+        const c = sim.burning[loggedFireCount]
+        loggedFireCount += 1
+        runLog.fireIgnited(c.x, c.y, time)
+      }
+      const conc = smoke.concentration
+      const thr = RESULT.recorder.smokeThreshold
+      const W = map.width
+      for (let i = 0; i < conc.length; i++) {
+        if (conc[i] > thr && !smokeSeen[i]) {
+          smokeSeen[i] = 1
+          runLog.smokeReached(i % W, Math.floor(i / W), time)
+        }
+      }
+    }
 
     // Door leaf swing: update only the instance matrix of doors whose
     // openAmount changed (no per-door meshes).
@@ -417,9 +529,15 @@ export default function Game({ map, onExit, onNextSeat }) {
       lastTeamKey = ''
       setTeam([])
       runLog.reset()
+      runLog.setNpcCount(npcs.npcs.length)
+      loggedFireCount = 0
+      smokeSeen.fill(0)
       // every new round (first start, Restart, Play again, R) opens on the briefing
       resultActive = false
+      lastResultRef.current = null
       setResult(null)
+      setShowDebriefBoth(false)
+      setDebrief(null)
       briefingActive = true
       briefingUntil = performance.now() + RESULT.briefing.duration * 1000
       setBriefing(true)
@@ -431,6 +549,11 @@ export default function Game({ map, onExit, onNextSeat }) {
       coughTime = 0
       if (irritationEl) irritationEl.style.opacity = '0'
       audioHook.set(0)
+      audio.setMuffle(0)
+      audio.resetRound()
+      audio.startBriefing()
+      audioState.phase = 'briefing'
+      audioState.exposure = 0
     }
 
     // PLAY AGAIN: on a multi-seat map the map loader (App) rotates to the next
@@ -444,6 +567,60 @@ export default function Game({ map, onExit, onNextSeat }) {
       resetRound()
     }
 
+    // Debrief: A* and the score/checklist are built only when the button is
+    // pressed, so the result screen itself never hitches. Timings are logged
+    // and shown on the debrief ("BUILT IN X ms").
+    const openDebrief = () => {
+      const res = lastResultRef.current
+      if (!res) return
+      const t0 = performance.now()
+      const blockedExitId = usualExit?.id ?? null
+      const bestRoute = findBestRoute(map, {
+        from: map.youAreHere,
+        blockedExitId,
+        blocked: furnish.blocked,
+        assembly,
+        speed: PLAYER.speed,
+      })
+      const t1 = performance.now()
+      const data = buildDebrief({
+        map,
+        blockedExitId,
+        assembly,
+        result: res,
+        runLog,
+        bestRoute,
+        hasBelongings: Boolean(furnish.belongings),
+        npcTotal: npcs.npcs.length,
+      })
+      const t2 = performance.now()
+      data.astarMs = t1 - t0
+      data.buildMs = t2 - t0
+      console.log(
+        `[Exit B] debrief built in ${(t2 - t0).toFixed(1)} ms ` +
+          `(A* ${(t1 - t0).toFixed(1)} ms, score + checklist ${(t2 - t1).toFixed(1)} ms)`,
+      )
+      setDebrief(data)
+      setShowDebriefBoth(true)
+    }
+
+    // HOW TO PLAY: closing marks it seen and restarts the briefing timer (the
+    // briefing was frozen behind the card). Opening from pause keeps the pause.
+    const closeHowTo = () => {
+      try {
+        window.localStorage.setItem(HOWTO.storageKey, '1')
+      } catch {
+        // storage can be unavailable; the card simply shows again next time
+      }
+      if (briefingActive) briefingUntil = performance.now() + RESULT.briefing.duration * 1000
+      setHowToFirstTime(false)
+      setHowToBoth(false)
+    }
+    const openHowTo = () => {
+      setHowToFirstTime(false)
+      setHowToBoth(true)
+    }
+
     actionsRef.current = {
       restart: () => {
         resetRound()
@@ -451,18 +628,63 @@ export default function Game({ map, onExit, onNextSeat }) {
         setPausedBoth(false)
       },
       playAgain,
+      openDebrief,
+      closeHowTo,
+      openHowTo,
     }
 
     const onKeyDown = (e) => {
+      // HOW TO PLAY open: its own capture listener closes it; ignore here
+      if (howToRef.current) return
+      // F3 toggles the dev performance overlay (off by default)
+      if (e.code === 'F3') {
+        e.preventDefault()
+        perfOpenRef.current = !perfOpenRef.current
+        setPerfOpen(perfOpenRef.current)
+        return
+      }
+      // ? reopens HOW TO PLAY while paused or in the briefing (never mid-round)
+      if (e.key === '?' || (e.code === 'Slash' && e.shiftKey)) {
+        e.preventDefault()
+        if (e.repeat) return
+        if (pausedRef.current || briefingActive) openHowTo()
+        return
+      }
+      // M toggles mute everywhere in the game (never skips the briefing)
+      if (e.code === 'KeyM') {
+        e.preventDefault()
+        if (e.repeat) return
+        audio.unlock()
+        audio.toggleMute()
+        return
+      }
       // briefing: any key skips straight into the round (never pauses/restarts)
       if (briefingActive) {
         e.preventDefault()
         endBriefing()
         return
       }
-      // result screen: R / Enter = play again, Esc = back to menu. Esc here
-      // must never fall through and open the pause panel on top.
+      // result screen: R / Enter = play again, Esc = back to menu, D = debrief.
+      // Esc here must never fall through and open the pause panel on top.
+      // While the debrief is open: Esc / D = back to result, R / Enter = play again.
       if (resultActive) {
+        if (showDebriefRef.current) {
+          if (e.code === 'Escape' || e.code === 'KeyD') {
+            e.preventDefault()
+            setShowDebriefBoth(false)
+            return
+          }
+          if (e.code === 'KeyR' || e.code === 'Enter' || e.code === 'NumpadEnter') {
+            e.preventDefault()
+            playAgain()
+          }
+          return
+        }
+        if (e.code === 'KeyD') {
+          e.preventDefault()
+          if (!e.repeat) actionsRef.current.openDebrief?.()
+          return
+        }
         if (e.code === 'Escape') {
           e.preventDefault()
           onExit?.()
@@ -517,6 +739,7 @@ export default function Game({ map, onExit, onNextSeat }) {
         if (grabHold || liftFade) return
         if (lookedDoor && lookedDoor.state === 'closed' && !feeling) {
           feeling = { door: lookedDoor, elapsed: 0 }
+          audio.doorFeel(panTo(lookedDoor.x + 0.5, lookedDoor.y + 0.5, SOUND.door.panScale))
         }
         return
       }
@@ -538,14 +761,17 @@ export default function Game({ map, onExit, onNextSeat }) {
             ),
           }
           runLog.belongingsGrabbed(round.elapsed)
+          audio.grab()
           return
         }
         const door = lookedDoor
         if (!door) return
+        const doorPan = panTo(door.x + 0.5, door.y + 0.5, SOUND.door.panScale)
         if (door.state === 'closed') {
           const wasHot = door.hot
           if (doors.open(door)) {
             runLog.doorOpened(round.elapsed, wasHot)
+            audio.doorOpen(doorPan)
             if (wasHot) {
               // smoke bursts into the player's side (nearest side cells)
               const sides = doorSideCells(map, door.x, door.y)
@@ -571,7 +797,10 @@ export default function Game({ map, onExit, onNextSeat }) {
           }
         } else if (doors.canClose(door, player.x, player.z, PLAYER.radius)) {
           const behind = doors.passedRecently(door, round.elapsed)
-          if (doors.close(door) && behind) runLog.doorClosedBehind(round.elapsed)
+          if (doors.close(door)) {
+            audio.doorClose(doorPan)
+            if (behind) runLog.doorClosedBehind(round.elapsed)
+          }
         }
         return
       }
@@ -585,6 +814,7 @@ export default function Game({ map, onExit, onNextSeat }) {
         shoutSeq += 1
         shoutAt = performance.now()
         runLog.shout(round.elapsed)
+        audio.shout()
         npcs.shout(player.x, player.z, round.elapsed)
         const hud = hudStateRef.current
         hud.shoutSeq = shoutSeq
@@ -623,6 +853,7 @@ export default function Game({ map, onExit, onNextSeat }) {
     let lastY = 0
 
     const onPointerDown = (e) => {
+      if (howToRef.current) return
       // any click skips the briefing (and never starts a drag)
       if (briefingActive) {
         endBriefing()
@@ -661,8 +892,29 @@ export default function Game({ map, onExit, onNextSeat }) {
     window.addEventListener('pointercancel', endDrag)
 
     // ---- resize + quality presets (G cycles, auto-drop on slow frames) ----
+    // Remembered preset (localStorage) avoids flicker across rounds; on a
+    // first visit the first PERF.probe.seconds of frame times pick the start.
+    const readStoredQuality = () => {
+      try {
+        const q = window.localStorage.getItem(PERF.qualityStorageKey)
+        return LOOK.post.order.includes(q) ? q : null
+      } catch {
+        return null
+      }
+    }
+    const storeQuality = (q) => {
+      try {
+        window.localStorage.setItem(PERF.qualityStorageKey, q)
+      } catch {
+        // storage can be unavailable; the preset still applies this round
+      }
+    }
+    const storedQuality = readStoredQuality()
     let post = null
-    let quality = LOOK.post.default
+    let quality = storedQuality ?? LOOK.post.default
+    let qualityProbe = storedQuality
+      ? null
+      : { elapsed: 0, sumMs: 0, frames: 0 }
 
     const drawSize = new THREE.Vector2()
     const resize = () => {
@@ -742,6 +994,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       doors.notePlayer(player.x, player.z, round.elapsed)
       sim.step(chunk)
       smoke.step(chunk, sim.burning)
+      logSimTimeline(round.elapsed)
       const onFireChunk = sim.checkPlayer(player.x, player.z)
       const eye = PLAYER.eyeHeight - crouchAmount * (PLAYER.eyeHeight - CROUCH.height)
       const exp = smoke.exposureAt(player.x, player.z, eye)
@@ -758,7 +1011,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       lastPromptKey = ''
       setMapOpenBoth(false)
       setPausedBoth(false)
-      setResult({
+      const finalResult = {
         status: round.status,
         endReason: round.endReason,
         exitId: reachedExitId,
@@ -766,7 +1019,11 @@ export default function Game({ map, onExit, onNextSeat }) {
         breathLeft: round.breath,
         secondsInSmoke:
           runLog.events.secondsCrouchedInSmoke + runLog.events.secondsStandingInSmoke,
-      })
+      }
+      lastResultRef.current = finalResult
+      audioState.phase = 'result'
+      audio.playOutcome(finalResult.status === 'won')
+      setResult(finalResult)
     }
 
     const update = (dt) => {
@@ -938,6 +1195,7 @@ export default function Game({ map, onExit, onNextSeat }) {
         // per-cell concentration; breath and visibility read what the player's
         // head is actually in at eye height (crouching puts you under the layer).
         smoke.step(dt, sim.burning)
+        logSimTimeline(round.elapsed)
         localSmoke = smoke.concentrationAtWorld(player.x, player.z)
         smokeExposure = smoke.exposureAt(player.x, player.z, eyeHeight)
 
@@ -1009,6 +1267,9 @@ export default function Game({ map, onExit, onNextSeat }) {
         const trig = findLiftTrigger(map, player.x, player.z)
         liftFade = { x: trig.x, y: trig.y, t: 0 }
         liftOpen = { x: trig.x, y: trig.y, amount: 0 }
+        const liftPan = panTo(trig.x + 0.5, trig.y + 0.5, SOUND.lift.panScale)
+        audio.liftDing(liftPan)
+        audio.liftDoors(liftPan)
         grabCandidate = false
         clearInteraction()
         lastPromptKey = ''
@@ -1031,6 +1292,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       let fireNear = false
       let nearestFireDist = RESULT.recorder.noFireDistance
       let nearestD2 = Infinity
+      let nearestFireX = 0
+      let nearestFireZ = 0
       const nearR2 = HUD.vignette.fireNearCells * HUD.vignette.fireNearCells
       for (const cell of sim.burning) {
         const dx = cell.x + 0.5 - player.x
@@ -1039,9 +1302,27 @@ export default function Game({ map, onExit, onNextSeat }) {
         if (d2 < nearestD2) {
           nearestD2 = d2
           nearestFireDist = Math.sqrt(d2)
+          nearestFireX = cell.x + 0.5
+          nearestFireZ = cell.y + 0.5
         }
         if (d2 <= nearR2) fireNear = true
       }
+
+      // audio state for this frame (synthesised sound in audio.js)
+      audioState.phase = 'playing'
+      audioState.elapsed = round.elapsed
+      audioState.x = player.x
+      audioState.z = player.z
+      audioState.yaw = player.yaw
+      audioState.speed = player.speed
+      audioState.crouching = crouchAmount > 0.5
+      audioState.outdoor = outdoorAmount
+      audioState.fireDist = nearestFireDist
+      audioState.fireX = nearestFireX
+      audioState.fireZ = nearestFireZ
+      audioState.breath = round.breath
+      audioState.exposure = smokeExposure
+      audio.setMuffle(audioHook.muffle)
 
       // read-only run recorder for the later debrief (preallocated, no allocs)
       runLog.noteLiftDistance(nearestLiftDistance(map, player.x, player.z))
@@ -1121,6 +1402,7 @@ export default function Game({ map, onExit, onNextSeat }) {
       if (smokeExposure > FEEL.coughExposure && coughTimer <= 0) {
         coughTimer = FEEL.coughMinGap + Math.random() * (FEEL.coughMaxGap - FEEL.coughMinGap)
         coughTime = FEEL.coughDuration
+        audio.cough()
       }
       let coughYaw = 0
       let coughPitch = 0
@@ -1323,6 +1605,10 @@ export default function Game({ map, onExit, onNextSeat }) {
     const clock = new THREE.Clock()
     let raf = 0
     const perf = { avgMs: 0, calls: 0, frames: 0, overMs: 0 }
+    let perfOverlayTimer = 0
+    const setText = (ref, text) => {
+      if (ref.current && ref.current.textContent !== text) ref.current.textContent = text
+    }
 
     const render = () => {
       renderer.info.reset()
@@ -1336,6 +1622,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       raf = requestAnimationFrame(frame)
       const rawDt = clock.getDelta()
       const dt = Math.min(rawDt, 0.05)
+      // audio runs every frame (drone during briefing, smoothing while paused/result)
+      audio.update(dt, audioState.phase === 'playing' ? audioState : null)
       // belongings glow pulse: runs even during the briefing so the warm-white
       // outline reads through the dark overlay
       if (belongingsFx) {
@@ -1350,7 +1638,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       // briefing: sims, fire, smoke and the timer stay frozen; the scene still
       // renders behind the overlay until the briefing times out or is skipped
       if (briefingActive) {
-        if (performance.now() < briefingUntil) {
+        // frozen while the HOW TO PLAY card is up
+        if (howToRef.current || performance.now() < briefingUntil) {
           render()
           return
         }
@@ -1365,6 +1654,28 @@ export default function Game({ map, onExit, onNextSeat }) {
       perf.calls = renderer.info.render.calls
       perf.frames += 1
 
+      // auto-pick the starting preset from the first seconds of frame times
+      if (qualityProbe) {
+        qualityProbe.elapsed += rawDt
+        qualityProbe.sumMs += ms
+        qualityProbe.frames += 1
+        if (qualityProbe.elapsed >= PERF.probe.seconds && qualityProbe.frames > 0) {
+          const avg = qualityProbe.sumMs / qualityProbe.frames
+          const picked =
+            avg <= PERF.probe.highMaxMs
+              ? 'high'
+              : avg <= PERF.probe.mediumMaxMs
+                ? 'medium'
+                : 'low'
+          qualityProbe = null
+          storeQuality(picked)
+          console.log(
+            `[Exit B] quality probe: avg ${avg.toFixed(1)} ms over ${PERF.probe.seconds}s → ${picked}`,
+          )
+          if (picked !== quality) applyQuality(picked)
+        }
+      }
+
       // auto-drop one quality level if the rolling average stays slow
       const drop = LOOK.post.autoDrop
       if (drop.enabled && perf.avgMs > drop.frameMs) perf.overMs += rawDt
@@ -1373,7 +1684,22 @@ export default function Game({ map, onExit, onNextSeat }) {
         perf.overMs = 0
         const order = LOOK.post.order
         const i = order.indexOf(quality)
-        if (i >= 0 && i < order.length - 1) applyQuality(order[i + 1])
+        if (i >= 0 && i < order.length - 1) {
+          applyQuality(order[i + 1])
+          storeQuality(order[i + 1])
+        }
+      }
+
+      // F3 performance overlay (DOM text, at PERF.overlay.updateHz)
+      perfOverlayTimer += rawDt
+      if (perfOpenRef.current && perfOverlayTimer >= 1 / PERF.overlay.updateHz) {
+        perfOverlayTimer = 0
+        const fps = perf.avgMs > 0 ? 1000 / perf.avgMs : 0
+        setText(perfFpsRef, fps.toFixed(0))
+        setText(perfMsRef, perf.avgMs.toFixed(1))
+        setText(perfCallsRef, String(perf.calls))
+        setText(perfQualityRef, quality)
+        setText(perfNpcsRef, String(npcs.npcs.length))
       }
       window.__exitbStats = {
         avgMs: perf.avgMs,
@@ -1404,6 +1730,8 @@ export default function Game({ map, onExit, onNextSeat }) {
       setTeam([])
       window.__exitbNpcs = null
       window.__exitbPlayer = null
+      unsubscribeMute()
+      audio.setActive(false)
       audioHook.set(0)
       post?.dispose()
       scene.traverse((obj) => {
@@ -1416,7 +1744,34 @@ export default function Game({ map, onExit, onNextSeat }) {
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [map, onExit, onNextSeat, furnish])
+  }, [map, onExit, onNextSeat, onAbout, furnish])
+
+  if (webglMissing) {
+    return (
+      <GameErrorCard
+        title={PERF.strings.webglTitle}
+        body={PERF.strings.webglBody}
+        onSample={onPlaySample}
+      />
+    )
+  }
+
+  const perfVars = {
+    '--pf-font-mono': HUD.fonts.mono,
+    '--pf-font-numbers': HUD.fonts.numbers,
+    '--pf-top': `${PERF.overlay.layout.top}px`,
+    '--pf-right': `${PERF.overlay.layout.right}px`,
+    '--pf-pad-x': `${PERF.overlay.layout.padX}px`,
+    '--pf-pad-y': `${PERF.overlay.layout.padY}px`,
+    '--pf-font-size': `${PERF.overlay.layout.fontSize}px`,
+    '--pf-value-size': `${PERF.overlay.layout.valueSize}px`,
+    '--pf-gap': `${PERF.overlay.layout.gap}px`,
+    '--pf-min-w': `${PERF.overlay.layout.minWidth}px`,
+    '--pf-panel': PERF.overlay.colors.panel,
+    '--pf-border': PERF.overlay.colors.border,
+    '--pf-label': PERF.overlay.colors.label,
+    '--pf-value': PERF.overlay.colors.value,
+  }
 
   const gameVars = {
     '--hud-vignette-sat': HUD.vignette.desaturate,
@@ -1447,7 +1802,69 @@ export default function Game({ map, onExit, onNextSeat }) {
         onRestart={() => actionsRef.current.restart?.()}
         onBackToMenu={() => onExit?.()}
         onModeChange={changeMode}
+        onHowToPlay={() => actionsRef.current.openHowTo?.()}
+        onAbout={() => onAbout?.()}
       />
+      {howTo && (
+        <HowToPlay
+          firstTime={howToFirstTime}
+          onClose={() => actionsRef.current.closeHowTo?.()}
+        />
+      )}
+      <button
+        type="button"
+        className={`hud-mute${muted ? ' is-muted' : ''}`}
+        onClick={() => {
+          audio.unlock()
+          audio.toggleMute()
+        }}
+        aria-label={muted ? SOUND.strings.unmute : SOUND.strings.mute}
+        title={`${muted ? SOUND.strings.unmute : SOUND.strings.mute} (${SOUND.strings.key})`}
+        aria-pressed={muted}
+      >
+        <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+          <path d="M3 7.5h3l4-3v11l-4-3H3z" fill="currentColor" />
+          {muted ? (
+            <path d="M12.5 7l4.5 6M17 7l-4.5 6" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+          ) : (
+            <path d="M12.5 6.5a4.5 4.5 0 0 1 0 7M14.8 4.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" />
+          )}
+        </svg>
+        <span className="hud-mute-key">{SOUND.strings.key}</span>
+      </button>
+      <div className="perf-overlay" style={perfVars} hidden={!perfOpen} aria-hidden={!perfOpen}>
+        <div className="perf-title">{PERF.strings.overlayTitle}</div>
+        <div className="perf-row">
+          <span className="perf-label">{PERF.strings.fps}</span>
+          <span className="perf-value" ref={perfFpsRef}>
+            –
+          </span>
+        </div>
+        <div className="perf-row">
+          <span className="perf-label">{PERF.strings.frame}</span>
+          <span className="perf-value" ref={perfMsRef}>
+            –
+          </span>
+        </div>
+        <div className="perf-row">
+          <span className="perf-label">{PERF.strings.calls}</span>
+          <span className="perf-value" ref={perfCallsRef}>
+            –
+          </span>
+        </div>
+        <div className="perf-row">
+          <span className="perf-label">{PERF.strings.quality}</span>
+          <span className="perf-value" ref={perfQualityRef}>
+            –
+          </span>
+        </div>
+        <div className="perf-row">
+          <span className="perf-label">{PERF.strings.npcs}</span>
+          <span className="perf-value" ref={perfNpcsRef}>
+            –
+          </span>
+        </div>
+      </div>
       {briefing && (
         <Briefing
           floorLabel={map.floorLabel || HUD.floorFallback}
@@ -1456,11 +1873,20 @@ export default function Game({ map, onExit, onNextSeat }) {
           }
         />
       )}
-      {result && (
+      {result && !showDebrief && (
         <ResultScreen
           result={result}
           onPlayAgain={() => actionsRef.current.playAgain?.()}
           onBackToMenu={() => onExit?.()}
+          onSeeDebrief={() => actionsRef.current.openDebrief?.()}
+        />
+      )}
+      {showDebrief && debrief && (
+        <Debrief
+          data={debrief}
+          onPlayAgain={() => actionsRef.current.playAgain?.()}
+          onBackToMenu={() => onExit?.()}
+          onBackToResult={() => setShowDebriefBoth(false)}
         />
       )}
     </div>

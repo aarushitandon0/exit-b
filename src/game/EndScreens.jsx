@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { HUD, LIFT, OUTSIDE, RESULT } from './constants.js'
+import { DEBRIEF, HUD, LIFT, OUTSIDE, RESULT } from './constants.js'
 
 // All colours, sizes and timings arrive as CSS custom properties from RESULT.
 const briefingVars = {
@@ -97,7 +97,7 @@ function reasonText(result) {
  * End-of-round overlay over the frozen last frame: headline, one reason line,
  * three stats (time taken, breath left, seconds in smoke) and two buttons.
  */
-export function ResultScreen({ result, onPlayAgain, onBackToMenu }) {
+export function ResultScreen({ result, onPlayAgain, onBackToMenu, onSeeDebrief }) {
   const playRef = useRef(null)
   useEffect(() => {
     playRef.current?.focus()
@@ -150,6 +150,10 @@ export function ResultScreen({ result, onPlayAgain, onBackToMenu }) {
           >
             <span>{RESULT.buttons.playAgain}</span>
             <span className="result-btn-key">{RESULT.keys.playAgain}</span>
+          </button>
+          <button type="button" className="result-btn" onClick={onSeeDebrief}>
+            <span>{DEBRIEF.strings.seeDebrief}</span>
+            <span className="result-btn-key">{DEBRIEF.strings.keySeeDebrief}</span>
           </button>
           <button type="button" className="result-btn" onClick={onBackToMenu}>
             <span>{RESULT.buttons.backToMenu}</span>

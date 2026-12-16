@@ -240,7 +240,14 @@ function SiteNav({ menuOpen, setMenuOpen, goToChapter, onPlay, onUpload, inIntro
 // Landing page
 // ---------------------------------------------------------------------------
 
-export default function Landing({ onPlaySample, onPlay, onUpload, samples = [] }) {
+export default function Landing({
+  onPlaySample,
+  onPlay,
+  onUpload,
+  onAbout,
+  aboutLabel = 'About',
+  samples = [],
+}) {
   const [sampleOpen, setSampleOpen] = useState(false)
   const openSamples = useCallback(() => {
     if (samples.length > 0) setSampleOpen(true)
@@ -1114,6 +1121,9 @@ export default function Landing({ onPlaySample, onPlay, onUpload, samples = [] }
             </button>
             <button type="button" onClick={() => goToChapter(0)}>
               Back to top
+            </button>
+            <button type="button" className="footer-about" onClick={() => onAbout?.()}>
+              {aboutLabel}
             </button>
           </nav>
         </div>

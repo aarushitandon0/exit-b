@@ -922,6 +922,7 @@ export const HUD = {
     { keys: ['E'], label: 'OPEN / CLOSE', enabled: true },
     { keys: ['Q'], label: 'SHOUT', enabled: true },
     { keys: ['TAB'], label: 'MAP', enabled: true },
+    { keys: ['M'], label: 'MUTE', enabled: true },
     { keys: ['ESC'], label: 'PAUSE', enabled: true },
   ],
   chip: {
@@ -1837,6 +1838,851 @@ export const EDITOR = {
       school1: { name: 'SCHOOL WING', typeLabel: 'SCHOOL', type: 'school' },
       hostel1: { name: 'HOSTEL FLOOR', typeLabel: 'HOSTEL', type: 'hostel' },
     },
+  },
+}
+
+/**
+ * DEBRIEF — post-round debrief screen: score breakdown, safety checklist,
+ * route replay (player path vs best route) and the shareable card.
+ * Pure logic lives in debrief.js + bestRoute.js; drawing in debriefDraw.js;
+ * the screen itself in Debrief.jsx.
+ *
+ * Quick answers:
+ *   Score weights ............... DEBRIEF.weights (must sum to 100)
+ *   Pre-movement speed penalty .. DEBRIEF.speed.stillPenaltyPerSecond, maxStillPenalty
+ *   Checklist thresholds ........ DEBRIEF.thresholds (quick move, smoke share,
+ *                                 crouch share, blocked-exit near/crowd window)
+ *   Recorder timeline slots ..... DEBRIEF.recorder.maxTimelineCells (fire/smoke growth)
+ *   Replay timing / density ..... DEBRIEF.replay (seconds, timestampEvery, arrowEvery)
+ *   Strings ..................... DEBRIEF.strings (score labels, checklist labels + why lines,
+ *                                 building card items, button labels, share card copy)
+ *   Colours ..................... DEBRIEF.colors (+ DEBRIEF.colors.map for the blueprint)
+ *   Screen sizes ................ DEBRIEF.layout
+ *   Share card layout ........... DEBRIEF.share (1080 x 1350 px, every box/edge/size)
+ */
+export const DEBRIEF = {
+  // Points out of 100. Change these to rebalance the score (keep the sum at 100).
+  weights: {
+    escaped: 40, // reached the assembly point (full weight only on a win, no partial)
+    speed: 20, // time left on the round timer, minus the pre-movement penalty
+    route: 15, // best route length / actual path length, capped at 1
+    breath: 10, // breath left at the end
+    safety: 15, // equal share per applicable checklist item done
+  },
+
+  // SPEED component: seconds standing still after the alarm before the first
+  // movement reduce the earned points, shown as "STOOD STILL FOR X s".
+  speed: {
+    stillPenaltyPerSecond: 0.5, // points lost per second of pre-movement time
+    maxStillPenalty: 10, // cap on the still penalty (points)
+    showStillAbove: 0.2, // seconds: below this the STOOD STILL line is hidden
+  },
+
+  // Checklist pass/fail thresholds. Change these to make the safety checks
+  // stricter or looser.
+  thresholds: {
+    quickMoveSeconds: 2.0, // pre-movement at or under this = moved right after the alarm
+    maxSmokeShare: 0.15, // share of samples with exposure above the smoke threshold
+    minSmokeSeconds: 0.5, // less time than this in smoke -> crouch item NOT APPLICABLE
+    crouchShare: 0.5, // share of in-smoke seconds crouched needed to pass
+    blockedExitNearCells: 14, // blocked exit within this many cells of the seat -> crowd item applies
+    crowdWindowSeconds: 15, // seconds after the alarm checked for walking to the blocked exit
+    crowdVisitCells: 3.5, // within this many cells of the blocked exit = walked toward it
+  },
+
+  recorder: {
+    maxTimelineCells: 1024, // preallocated slots each for fire and smoke growth in runLog.js
+  },
+
+  replay: {
+    seconds: 5, // REPLAY animation length in seconds
+    timestampEvery: 10, // seconds between timestamp marks on the player's path
+    arrowEvery: 2.5, // cells between arrowheads on the player's path
+    padCells: 2.5, // extra cells shown around the building + assembly point
+    padPx: 12, // px padding inside the replay canvas
+    maxDpr: 2, // cap devicePixelRatio for the replay canvas
+    aspect: 0.72, // canvas height / width
+    widthMin: 320, // px, smallest canvas CSS width
+    widthMax: 640, // px, largest canvas CSS width
+    pathWidth: 2.4, // px, player path line
+    bestDash: [6, 5], // px, dashed best-route line
+    bestWidth: 1.6, // px
+    arrowSize: 5, // px
+    labelSize: 10, // px, timestamp + marker labels
+    exitFont: 0.56, // exit letter size as a fraction of a cell
+    markerRadius: 0.32, // cells, seat / exit-used / assembly markers
+    smokeDotRadius: 0.22, // cells, amber in-smoke dots
+    fireInset: 0.12, // cells
+    smokeCellAlpha: 0.26, // alpha of recorded smoke cells in the replay
+    playerDotRadius: 0.3, // cells, moving player marker during replay
+  },
+
+  strings: {
+    // Entry point on the existing result screen
+    seeDebrief: 'SEE DEBRIEF',
+    keySeeDebrief: 'D',
+    kicker: 'EXIT B · DRILL DEBRIEF',
+    title: 'DEBRIEF',
+    scoreSuffix: '/ 100',
+    scoreLabel: 'SCORE',
+
+    // Score breakdown row labels
+    scores: {
+      escaped: 'ESCAPED',
+      speed: 'SPEED',
+      route: 'ROUTE',
+      breath: 'BREATH',
+      safety: 'SAFETY BEHAVIOUR',
+    },
+    scoreNotes: {
+      escapedWon: 'Reached the assembly point.',
+      escapedLost: 'Did not reach the assembly point.',
+      speedFailed: 'Not scored on a failed round.',
+      speedLeft: (s) => `${s} left on the timer.`,
+      stoodStill: (s, pts) =>
+        pts > 0 ? `STOOD STILL FOR ${s} s (−${pts} pts)` : `STOOD STILL FOR ${s} s`,
+      routeNote: (best, actual) => `Best route ${best} cells · you walked ${actual} cells.`,
+      routeNone: 'No best route available.',
+      breathNote: (pct) => `${pct}% breath left.`,
+      safetyNote: (done, applicable) => `${done} of ${applicable} safety checks done.`,
+    },
+
+    // Checklist items: label (the rule), why (one line, real-world reason),
+    // detail formatters for what happened this round.
+    checklist: {
+      title: 'SAFETY CHECKLIST',
+      done: 'DONE',
+      missed: 'MISSED',
+      na: 'NOT APPLICABLE',
+      items: {
+        move: {
+          label: 'MOVED RIGHT AFTER THE ALARM',
+          why: 'Every alarm is real; waiting costs minutes you do not have.',
+          movedAfter: (s) => `You moved after ${s} s.`,
+          stoodStill: (s) => `You stood still for ${s} s after the alarm.`,
+          neverMoved: 'You never moved after the alarm.',
+        },
+        smokeRoute: {
+          label: 'TOOK A ROUTE THAT AVOIDED SMOKE WHERE ONE EXISTED',
+          why: 'Smoke is the main killer, not flames.',
+          share: (pct) => `${pct}% of the way you were in smoke.`,
+        },
+        crouch: {
+          label: 'CROUCHED WHEN IN SMOKE',
+          why: 'Cleaner air is near the floor.',
+          detail: (c, s) => `Crouched ${c} s, stood ${s} s in smoke.`,
+          na: 'You were never in smoke.',
+        },
+        felt: {
+          label: 'FELT DOORS BEFORE OPENING THEM',
+          why: 'Test with the back of your hand; a hot door means use another way.',
+          detail: (f, o) => `Felt ${f} ${f === 1 ? 'door' : 'doors'}, opened ${o}.`,
+          na: 'You did not open any doors.',
+        },
+        hotDoor: {
+          label: 'DID NOT OPEN A HOT DOOR',
+          why: 'It lets smoke and fire into your escape route.',
+          detail: (n) => `Opened ${n} hot ${n === 1 ? 'door' : 'doors'}.`,
+          done: 'No hot doors opened.',
+          na: 'No doors on this map.',
+        },
+        closedBehind: {
+          label: 'CLOSED DOORS BEHIND YOU',
+          why: 'A closed door slows fire and smoke.',
+          detail: (n) => `Closed ${n} ${n === 1 ? 'door' : 'doors'} behind you.`,
+          none: 'You did not close a door behind you.',
+          na: 'You did not open any doors.',
+        },
+        lift: {
+          label: 'DID NOT USE THE LIFT',
+          why: 'Lifts can stop or open onto the fire.',
+          used: 'You took the lift.',
+          done: 'You stayed out of the lift.',
+          na: 'No lift on this map.',
+        },
+        belongings: {
+          label: 'DID NOT STOP FOR BELONGINGS',
+          why: 'Things can be replaced, you cannot.',
+          grabbed: 'You stopped for your laptop and bag.',
+          done: 'You left your belongings behind.',
+          na: 'Nothing to grab on this map.',
+        },
+        warned: {
+          label: 'WARNED OTHERS',
+          why: 'Alert people as you leave.',
+          detail: (shouts, alerted) =>
+            `Shouted ${shouts} ${shouts === 1 ? 'time' : 'times'}, alerted ${alerted} ${alerted === 1 ? 'coworker' : 'coworkers'}.`,
+          none: 'You did not warn anyone.',
+          unheard: 'Nobody heard your shout.',
+          na: 'No coworkers on this map.',
+        },
+        assembly: {
+          label: 'WENT TO THE ASSEMBLY POINT AND STAYED OUT',
+          why: 'Do not go back in until responders say it is safe.',
+          done: 'You reached the assembly point and stayed out.',
+          reentered: 'You went back into the building.',
+          failed: 'You did not reach the assembly point.',
+        },
+        crowd: {
+          label: 'DID NOT FOLLOW THE CROWD TO THE BLOCKED EXIT',
+          why: 'Know your second way out.',
+          walked: 'You walked toward your blocked usual exit.',
+          otherWay: 'You went the other way.',
+          na: 'Your usual exit was not close to your desk.',
+        },
+      },
+      npcLine: (safe, total) => `${safe} of ${total} coworkers reached safety`,
+      npcDown: (n) => `${n} not responding`,
+    },
+
+    // "CHECK YOUR REAL BUILDING THIS WEEK" card
+    building: {
+      title: 'CHECK YOUR REAL BUILDING THIS WEEK',
+      items: [
+        'Find both exits on your floor.',
+        'Find the assembly point.',
+        'Check that neither exit is blocked or locked.',
+        'Walk the second way out once.',
+      ],
+    },
+
+    // Route replay panel
+    replayTitle: 'ROUTE REPLAY',
+    legend: {
+      you: 'YOU',
+      best: 'BEST ROUTE',
+      fire: 'FIRE',
+      smoke: 'IN SMOKE',
+    },
+    replayButton: 'REPLAY',
+    replayingButton: 'SKIP REPLAY',
+    replayHint: (s) => `${s} s replay · skippable`,
+    replayReduced: 'Replay is off with reduced motion on.',
+    builtIn: (ms) => `BUILT IN ${ms} ms`,
+
+    // Buttons + keys
+    buttons: {
+      playAgain: 'PLAY AGAIN',
+      backToMenu: 'BACK TO MENU',
+      saveShare: 'SAVE SHARE CARD',
+      backToResult: 'BACK TO RESULT',
+    },
+    keys: {
+      playAgain: 'R / ENTER',
+      backToMenu: 'ESC',
+      backToResult: 'ESC',
+      replay: 'SPACE',
+    },
+    share: {
+      saving: 'RENDERING CARD…',
+      saved: 'SHARE CARD SAVED',
+      failed: 'COULD NOT SAVE THE CARD',
+      title: 'EXIT B',
+      subtitle: 'FIRE DRILL DEBRIEF',
+      checklistTitle: 'SAFETY CHECKLIST',
+      scoreLabel: 'SCORE',
+      tagline: 'Know your second way out.',
+      won: 'ESCAPED',
+      lost: 'FAILED',
+      filename: 'exit-b-debrief.png',
+      // short checklist labels drawn on the share card (keyed by item id)
+      shortChecklist: {
+        move: 'MOVED RIGHT AFTER THE ALARM',
+        smokeRoute: 'AVOIDED SMOKE',
+        crouch: 'CROUCHED IN SMOKE',
+        felt: 'FELT DOORS FIRST',
+        hotDoor: 'NO HOT DOORS OPENED',
+        closedBehind: 'CLOSED DOORS BEHIND YOU',
+        lift: 'STAYED OUT OF THE LIFT',
+        belongings: 'LEFT BELONGINGS',
+        warned: 'WARNED OTHERS',
+        assembly: 'REACHED ASSEMBLY, STAYED OUT',
+        crowd: 'AVOIDED THE BLOCKED EXIT',
+      },
+    },
+  },
+
+  colors: {
+    backdrop: 'rgba(4, 6, 9, 0.92)', // debrief overlay dim
+    panel: 'rgba(8, 12, 18, 0.94)', // panel backing
+    panelAlt: 'rgba(8, 12, 18, 0.7)', // inner panel / card backing
+    border: 'rgba(143, 179, 199, 0.32)', // 1 px steel panel line
+    hairline: 'rgba(143, 179, 199, 0.16)', // row separators
+    bracket: '#8FB3C7', // corner brackets
+    steel: '#8FB3C7', // chrome text
+    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary text
+    steelFaint: 'rgba(143, 179, 199, 0.24)', // faint text / button borders
+    steelBg: 'rgba(143, 179, 199, 0.05)', // secondary button fill
+    steelBgHover: 'rgba(143, 179, 199, 0.12)', // secondary button hover
+    steelHover: '#e6f1f7', // secondary button hover text
+    green: '#3DFF8F', // ESCAPED, done, primary button
+    greenDim: 'rgba(61, 255, 143, 0.6)',
+    greenBg: 'rgba(61, 255, 143, 0.08)',
+    greenBgHover: 'rgba(61, 255, 143, 0.16)',
+    greenHover: '#d8ffe9',
+    red: '#FF3B3B', // FAILED, missed
+    redDim: 'rgba(255, 59, 59, 0.75)',
+    amber: '#FFB020', // in-smoke dots, stood-still note
+    fire: '#FF6A1A', // fire cells
+    ink: '#0B0D10', // knocked-out text on coloured chips
+    barTrack: 'rgba(143, 179, 199, 0.14)', // score bar track
+    barFill: '#8FB3C7', // score bar fill
+    barFillWon: '#3DFF8F', // score bar fill on a win
+    // blueprint palette for the replay canvas (matches the minimap)
+    map: {
+      backing: '#070C13',
+      floor: '#0B1622',
+      wall: '#3F6480',
+      wallEdge: '#6F97B2',
+      door: '#173042',
+      doorEdge: '#8FB3C7',
+      grid: 'rgba(143, 179, 199, 0.08)',
+      gridMajor: 'rgba(143, 179, 199, 0.16)',
+      gridMajorEvery: 5,
+      grass: '#0A1410',
+      pavement: '#0D151E',
+      fence: 'rgba(143, 179, 199, 0.35)',
+      lift: '#FFB020',
+      liftFill: 'rgba(255, 176, 32, 0.12)',
+      stairs: '#8FB3C7',
+      furniture: 'rgba(143, 179, 199, 0.3)',
+      exit: '#3DFF8F',
+      exitInk: '#0B0D10',
+      blocked: '#FF3B3B',
+      seat: '#3DFF8F',
+      seatRing: 'rgba(61, 255, 143, 0.45)',
+      assembly: '#3DFF8F',
+      assemblyFill: 'rgba(61, 255, 143, 0.14)',
+      playerPath: '#8FB3C7',
+      playerArrow: '#8FB3C7',
+      bestRoute: '#3DFF8F',
+      fire: '#FF6A1A',
+      fireGlow: 'rgba(255, 106, 26, 0.35)',
+      smoke: '#96A3B0',
+      smokeDot: '#FFB020',
+      exitUsed: '#3DFF8F',
+      playerDot: '#E6F1F7',
+      label: '#8FB3C7',
+      labelInk: '#0B0D10',
+    },
+  },
+
+  layout: {
+    maxWidth: 1120, // px, debrief content max width
+    pad: 24, // px, outer padding
+    gap: 14, // px, grid gap
+    panelPad: 16, // px, panel inner padding
+    bracket: 10, // px, corner bracket length
+    bracketInset: 6, // px, corner bracket inset
+    notch: 8, // px, clipped corner size on panels
+    kickerSize: 10, // px
+    titleSize: 40, // px, DEBRIEF (Barlow Condensed)
+    headlineSize: 30, // px, ESCAPED / FAILED (Barlow Condensed)
+    reasonSize: 12, // px
+    scoreSize: 64, // px, big score number (Barlow Condensed)
+    scoreSuffixSize: 14, // px
+    sectionTitleSize: 10, // px
+    bodySize: 11, // px
+    smallSize: 9, // px
+    itemLabelSize: 10, // px
+    itemWhySize: 10, // px
+    buttonSize: 11, // px
+    keySize: 8, // px
+    fadeIn: 0.35, // seconds
+  },
+
+  // Share card: 1080 x 1350 px PNG rendered on a canvas (no network).
+  share: {
+    width: 1080,
+    height: 1350,
+    pad: 64, // px, outer margin
+    bg: '#0B0D10', // card background
+    panel: '#0E141B', // route image backing / inner panel
+    border: 'rgba(143, 179, 199, 0.32)', // 1 px card border
+    bracket: '#8FB3C7',
+    bracketLength: 26, // px
+    bracketInset: 26, // px
+    steel: '#8FB3C7',
+    steelDim: 'rgba(143, 179, 199, 0.6)',
+    green: '#3DFF8F',
+    red: '#FF3B3B',
+    amber: '#FFB020',
+    title: { x: 64, y: 128, size: 112, font: '"Barlow Condensed", "Inter Tight", Arial, sans-serif' },
+    subtitle: { x: 68, y: 170, size: 24 },
+    result: { right: 1016, y: 116, size: 54 }, // ESCAPED / FAILED top-right
+    score: { right: 1016, y: 288, size: 176 }, // big score number
+    scoreLabel: { right: 1016, y: 322, size: 22 },
+    reason: { x: 64, y: 228, size: 26 }, // one-line reason
+    route: { x: 64, y: 356, width: 952, height: 468 }, // route image box
+    checklist: {
+      x: 64,
+      y: 876,
+      columns: 2,
+      colGap: 40,
+      rowHeight: 44, // px per checklist row
+      markSize: 26, // px tick/cross glyph
+      labelSize: 21, // px label text
+      titleSize: 20, // px "SAFETY CHECKLIST"
+      titleGap: 40, // px from title baseline to first row
+    },
+    npc: { x: 64, y: 1222, size: 22 }, // NPC summary line
+    tagline: { x: 64, y: 1292, size: 44 }, // "Know your second way out."
+    fontMono: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
+    fontNumbers: '"Barlow Condensed", "Inter Tight", Arial, sans-serif',
+  },
+}
+
+/**
+ * SOUND — all audio tunables (stage 1 of the polish pack). Everything is
+ * synthesised with the Web Audio API in src/game/audio.js; no audio files.
+ *
+ * Quick answers:
+ *   Overall volume .............. SOUND.masterVolume (0..1), then per-sound gains below
+ *   Mute toggle ................. key M, saved in SOUND.storageKey (localStorage)
+ *   Voice cap ................... SOUND.maxVoices simultaneous one-shot voices
+ *   Smoke low-pass .............. SOUND.muffle.cutoffNormal → cutoffSmoke
+ *   Alarm two-tone .............. SOUND.alarm.toneA / toneB / toneSeconds / gain
+ *   Footsteps ................... SOUND.footstep.strideCells / gain / filters
+ *   Fire crackle ................ SOUND.crackle.radius / gainMax / popGain
+ *   Breath < 30% ................ SOUND.breath.threshold / heartbeatGain / breatheGain
+ */
+export const SOUND = {
+  masterVolume: 0.55, // master gain (0..1) — keep the whole mix quiet and headroom-safe
+  maxVoices: 16, // cap on simultaneous one-shot voices (footsteps, pops, taps, ...)
+  storageKey: 'exitb.muted', // localStorage key for the mute choice ('1' = muted)
+  noiseSeconds: 2, // length of the shared white-noise buffer (seconds)
+  smoothing: 0.08, // seconds time constant for gain/filter smoothing (setTargetAtTime)
+  compressor: { threshold: -14, knee: 18, ratio: 4, attack: 0.004, release: 0.18 }, // limiter — no clipping
+
+  // Smoke / outdoor low-pass across the whole mix (uses smoke.js audioHook muffle 0..1)
+  muffle: {
+    cutoffNormal: 16000, // Hz, clean air
+    cutoffSmoke: 700, // Hz, eyes fully in the smoke layer
+  },
+
+  // Two-tone fire alarm loop (starts when the briefing ends)
+  alarm: {
+    toneA: 880, // Hz, low tone
+    toneB: 1100, // Hz, high tone
+    toneSeconds: 0.42, // seconds each tone holds before switching
+    gain: 0.055, // indoor level (pre-master)
+    type: 'triangle',
+    indoorCutoff: 3800, // Hz low-pass indoors
+    outdoorCutoff: 850, // Hz low-pass outdoors (heard through the walls, muffled)
+    outdoorGain: 0.45, // gain multiplier once outside
+  },
+
+  // Footsteps: soft noise bursts on a distance-based cadence tied to walk speed
+  footstep: {
+    strideCells: 0.78, // cells walked per step at normal walk
+    crouchStrideCells: 1.05, // longer stride cadence while crouching (slower, fewer steps)
+    gain: 0.075, // normal step level
+    crouchGain: 0.45, // softer while crouching
+    outdoorGain: 1.25, // slightly louder on hard outdoor ground
+    duration: 0.09, // seconds per step burst
+    freqIndoor: 320, // Hz low-pass indoors (soft, carpeted feel)
+    freqOutdoor: 900, // Hz low-pass outdoors (harder ground)
+    q: 0.7,
+  },
+
+  // Fire crackle: looping filtered noise + random pops, driven by the nearest burning cell
+  crackle: {
+    radius: 7, // cells: beyond this the crackle is silent
+    gainMax: 0.09, // looping hiss level at the fire
+    cutoffFar: 450, // Hz low-pass when far
+    cutoffNear: 2600, // Hz low-pass when close (brighter)
+    popMinGap: 0.18, // seconds between pops (closest)
+    popMaxGap: 1.4, // seconds between pops (farthest)
+    popGain: 0.11, // peak gain of one pop
+    popDuration: 0.035, // seconds
+    popFreqMin: 900, // Hz band-pass centre for pops
+    popFreqMax: 2600,
+    popQ: 1.4,
+    panScale: 0.8, // how far the fire pans left/right (0..1)
+  },
+
+  // Cough when the eyes are in the smoke layer (paired with the camera cough jitter)
+  cough: {
+    gain: 0.09, // burst level
+    duration: 0.22, // seconds
+    freq: 480, // Hz band-pass centre
+    q: 0.8,
+    pan: 0, // centred
+  },
+
+  // Door sounds (direction-aware pan from the door position)
+  door: {
+    panScale: 0.8,
+    tapGain: 0.07, // F feel-door tap
+    tapFreq: 340, // Hz triangle blip
+    tapFreqEnd: 190,
+    tapSeconds: 0.07,
+    creakGain: 0.045, // E open creak (sawtooth sweep)
+    creakFreq: 170, // Hz
+    creakFreqEnd: 95,
+    creakSeconds: 0.38,
+    creakCutoff: 700, // Hz low-pass
+    slamGain: 0.085, // E close slam (low thump + noise)
+    slamFreq: 95, // Hz
+    slamFreqEnd: 48,
+    slamSeconds: 0.2,
+    slamNoiseGain: 0.06,
+    slamNoiseFreq: 240,
+  },
+
+  // Lift trap: ding + sliding doors
+  lift: {
+    panScale: 0.7,
+    dingFreqA: 880, // Hz first ding note
+    dingFreqB: 1175, // Hz second ding note
+    dingGain: 0.06,
+    dingSeconds: 0.45,
+    dingGap: 0.16, // seconds between the two notes
+    slideGain: 0.055, // sliding doors noise sweep
+    slideFreq: 280, // Hz band-pass start
+    slideFreqEnd: 850,
+    slideSeconds: 0.55,
+    slideQ: 1.1,
+  },
+
+  // Belongings grab rustle + shout ring
+  grab: {
+    gain: 0.06,
+    duration: 0.24,
+    freq: 2400, // Hz band-pass
+    q: 0.9,
+  },
+  shout: {
+    gain: 0.08, // sharp ring burst
+    freq: 1150, // Hz triangle
+    freqEnd: 820,
+    seconds: 0.28,
+    noiseGain: 0.05,
+    noiseFreq: 1800,
+    pan: 0,
+  },
+
+  // Outdoor night ambience: wind + distant siren (fades in with outdoorAmount)
+  ambience: {
+    windGain: 0.045, // looping low-passed noise
+    windCutoff: 360, // Hz
+    windQ: 0.5,
+    sirenGain: 0.016, // very quiet distant siren
+    sirenMinHz: 560, // Hz sweep low
+    sirenMaxHz: 780, // Hz sweep high
+    sirenPeriod: 4.6, // seconds per sweep cycle
+    sirenCutoff: 1100, // Hz low-pass
+    sirenType: 'triangle',
+  },
+
+  // Heartbeat + fast breathing when breath is below the threshold
+  breath: {
+    threshold: 0.3, // breath fraction below which the body reactions start
+    heartbeatGain: 0.11, // low thump level
+    heartbeatHz: 54, // Hz
+    heartbeatSeconds: 0.13, // each thump
+    heartbeatGap: 0.2, // seconds between lub and dub
+    heartbeatMinRate: 1.1, // beats per second at the threshold
+    heartbeatMaxRate: 2.0, // beats per second near zero breath
+    breatheGain: 0.04, // fast breathing noise burst
+    breatheDuration: 0.22,
+    breatheFreq: 900, // Hz band-pass
+    breatheQ: 0.7,
+    breatheMinRate: 0.9, // breaths per second at the threshold
+    breatheMaxRate: 1.9, // near zero breath
+  },
+
+  // Soft UI tick on button presses (only while in the game, never on the landing page)
+  ui: {
+    gain: 0.03,
+    freq: 1050, // Hz sine
+    seconds: 0.035,
+  },
+
+  // Briefing low drone (before the alarm starts)
+  briefing: {
+    droneGain: 0.055,
+    droneHzA: 55, // Hz sine
+    droneHzB: 82.5, // Hz sine (fifth)
+    droneCutoff: 260, // Hz low-pass
+    fadeSeconds: 0.6, // fade in/out
+  },
+
+  // Outcome stingers on the result screen
+  strings: {
+    key: 'M', // mute key label on the HUD speaker button + key chip
+    mute: 'MUTE SOUND',
+    unmute: 'UNMUTE SOUND',
+  },
+
+  outcome: {
+    chordNotes: [392, 493.9, 587.3, 784], // G major-ish calm chord (Hz)
+    chordGain: 0.045, // per note
+    chordAttack: 0.25, // seconds
+    chordRelease: 1.6, // seconds
+    chordStagger: 0.09, // seconds between notes
+    failFrom: 330, // Hz descending tone start
+    failTo: 110, // Hz descending tone end
+    failSeconds: 1.3,
+    failGain: 0.06,
+    failType: 'triangle',
+  },
+}
+
+/**
+ * HOWTO — the HOW TO PLAY card (polish stage 2). Shown once before the first
+ * round (remembered in localStorage), reopenable from the pause panel and
+ * with the ? key (only while paused / in the briefing — never mid-round).
+ *
+ * Quick answers:
+ *   Seen flag ............ HOWTO.storageKey (localStorage)
+ *   Controls list ........ HOWTO.strings.controls (keys + label)
+ *   Golden rules ......... HOWTO.strings.rules
+ *   Touch-only note ...... HOWTO.strings.touchNote
+ */
+export const HOWTO = {
+  storageKey: 'exitb.howtoSeen', // localStorage flag: '1' once the card has been seen
+  key: '?', // reopen key (paused / briefing only)
+  strings: {
+    kicker: 'EXIT B · HOW TO PLAY',
+    title: 'HOW TO PLAY',
+    goal: 'Get from your desk to the assembly point outside. Your usual exit is blocked, the building is filling with smoke, and the drill lasts 60 seconds.',
+    controlsTitle: 'CONTROLS',
+    controls: [
+      { keys: ['W', 'A', 'S', 'D'], label: 'MOVE' },
+      { keys: ['MOUSE', '← →'], label: 'LOOK' },
+      { keys: ['C'], label: 'CROUCH' },
+      { keys: ['F'], label: 'FEEL A DOOR' },
+      { keys: ['E'], label: 'OPEN / CLOSE A DOOR · GRAB' },
+      { keys: ['Q'], label: 'SHOUT "FIRE!"' },
+      { keys: ['TAB'], label: 'MAP' },
+      { keys: ['H'], label: 'CLEAN HUD' },
+      { keys: ['G'], label: 'QUALITY' },
+      { keys: ['M'], label: 'MUTE' },
+      { keys: ['ESC'], label: 'PAUSE' },
+    ],
+    rulesTitle: 'THREE GOLDEN RULES',
+    rules: ['Crouch under smoke.', 'Feel doors before opening.', 'Never use lifts.'],
+    touchNote: 'Exit B is best on a laptop with a keyboard.',
+    skipHint: 'ANY KEY OR CLICK TO START',
+    closeHint: 'ANY KEY OR CLICK TO CLOSE',
+    pauseButton: 'HOW TO PLAY',
+    keyHint: '?',
+  },
+  layout: {
+    maxWidth: 640, // px, card max width
+    pad: 22, // px, card inner padding
+    gap: 16, // px, section gap
+    bracket: 10, // px, corner bracket length
+    bracketInset: 6, // px, corner bracket inset
+    titleSize: 34, // px, HOW TO PLAY (Barlow Condensed)
+    kickerSize: 10, // px
+    sectionSize: 10, // px
+    bodySize: 11, // px
+    smallSize: 9, // px
+    ruleSize: 20, // px, golden rule lines (Barlow Condensed)
+    keySize: 9, // px, keycap letters
+    keyHeight: 20, // px
+  },
+  colors: {
+    backdrop: 'rgba(4, 6, 9, 0.86)', // overlay dim
+    panel: 'rgba(8, 12, 18, 0.96)', // card backing
+    border: 'rgba(143, 179, 199, 0.32)', // 1 px steel line
+    hairline: 'rgba(143, 179, 199, 0.16)', // row separators
+    bracket: '#8FB3C7', // corner brackets
+    steel: '#8FB3C7', // chrome text
+    steelDim: 'rgba(143, 179, 199, 0.6)', // labels
+    steelFaint: 'rgba(143, 179, 199, 0.24)', // faint text
+    keyText: '#8FB3C7', // keycap lettering
+    keyBg: 'rgba(8, 12, 18, 0.7)', // keycap backing
+    keyBorder: 'rgba(143, 179, 199, 0.32)', // keycap border
+    green: '#3DFF8F', // golden rule numbers / primary accents
+    amber: '#FFB020', // touch-only note
+  },
+}
+
+/**
+ * ABOUT — the About page (polish stage 3): why drills matter, the rules Exit B
+ * teaches with their sources, how it works and its limits, how it was built,
+ * a note for safety officers and teachers, and credits.
+ * Every fact below was checked on its cited page (plain links, no tracking).
+ *
+ * Quick answers:
+ *   Page copy + sources ..... ABOUT.strings (sections, rules[].source, credits)
+ *   Layout / colours ........ ABOUT.layout, ABOUT.colors
+ */
+export const ABOUT = {
+  strings: {
+    kicker: 'EXIT B · ABOUT',
+    title: 'ABOUT EXIT B',
+    back: 'BACK',
+    pauseButton: 'ABOUT', // button label in the pause panel
+    footerLink: 'About', // link label in the landing footer
+    whyTitle: 'WHY DRILLS MATTER',
+    why: [
+      'Most people have never practised leaving the building they spend their days in. Under stress we fall back on habit — and habit is usually the exit we use every morning. Exit B makes you walk the second way out once, before you ever need it.',
+      'A drill is not a fire plan. It is a rehearsal: a short, slightly uncomfortable reminder that the usual way out can be taken away, and that the decisions you make in the first seconds matter.',
+    ],
+    rulesTitle: 'THE RULES EXIT B TEACHES',
+    rulesIntro: 'Each rule in the game comes from public fire-safety guidance. The source is shown with every rule.',
+    rules: [
+      {
+        rule: 'Crouch low under smoke.',
+        text: 'Smoke and toxic gases kill more people than flames, and heavy smoke and poisonous gases collect first along the ceiling — so crawl low under any smoke to your exit.',
+        source: { name: 'Ready.gov (FEMA) — Home Fires', url: 'https://www.ready.gov/home-fires' },
+      },
+      {
+        rule: 'Fire gets deadly fast.',
+        text: 'In five minutes a room can get so hot that everything in it ignites at once — that is called flashover. In less than 30 seconds a small flame can get out of control and turn into a major fire.',
+        source: { name: 'Georgia Emergency Management and Homeland Security Agency — House Fires', url: 'https://gema.georgia.gov/house-fires' },
+      },
+      {
+        rule: 'Know your second way out.',
+        text: 'There should be two ways out of every area. If the primary exit is blocked by smoke or fire, use your second exit. A drill monitor can make the drill realistic by calling out smoke or a blocked exit so people practise the other way.',
+        source: { name: 'New Rochelle Fire Department — Fire Drills', url: 'https://www.newrochelleny.gov/668/Fire-Drills' },
+      },
+      {
+        rule: 'Feel doors with the back of your hand before opening them.',
+        text: 'Before opening a door, feel the door handle with the back of your hand. If it is hot, do not open it — use another way out.',
+        source: { name: 'UConn Division of University Safety — Fire Safety', url: 'https://fire.universitysafety.uconn.edu/fire/safety/' },
+      },
+      {
+        rule: 'Never use the lift in a fire.',
+        text: 'Never use elevators during an emergency evacuation — use the stairs.',
+        source: { name: 'UConn Division of University Safety — Fire Safety', url: 'https://fire.universitysafety.uconn.edu/fire/safety/' },
+      },
+      {
+        rule: 'Close doors behind you, go to the assembly point and stay out.',
+        text: 'Close doors as you leave, move away from the building and report to the designated assembly area, and do not re-enter the building until you are instructed to do so.',
+        source: { name: 'UConn Division of University Safety — Fire Safety', url: 'https://fire.universitysafety.uconn.edu/fire/safety/' },
+      },
+      {
+        rule: 'A good drill target: everyone out in three minutes.',
+        text: 'Home fire-safety guidance suggests testing your escape plan to see if everyone can be out of the house and at the safe meeting place within three minutes, and planning two escape routes from each room in case one is blocked.',
+        source: { name: 'Nemours KidsHealth — Fire Safety: What to Know', url: 'https://www.nemours.org/kidshealth/parents/articles/fire-safety.html' },
+      },
+    ],
+    howTitle: 'HOW IT WORKS — AND ITS LIMITS',
+    how: [
+      'Exit B is a simplified teaching model, NOT a validated fire simulation. It is built to make a few safety habits feel real, not to predict how a real fire will spread.',
+      'The map is traced by you, on your device, from a photo of an evacuation plan on your wall. The photo never leaves the browser. A hand-traced plan is only as accurate as the tracing.',
+      'Your usual exit — the shortest way out from your seat — is always the one blocked. That is the whole point: the drill is about the second way out.',
+      'Fire spreads cell to cell, smoke fills rooms and banks down from the ceiling, closed doors slow it, and the lift is a trap. It is a game model with simple rules, not computational fire dynamics.',
+      'The score, safety checklist and debrief are a teaching tool for discussion, not a compliance assessment or a substitute for your building’s official evacuation plan, wardens or local fire code.',
+      'It models a single floor, runs on a 60-second drill timer, and has no touch controls.',
+    ],
+    builtTitle: 'HOW IT WAS BUILT',
+    built:
+      'Exit B was built with Claude Code through Fireworks Nexus for the Fireworks Ultra-fast Buildathon. It runs in the browser with React, Vite and Three.js; every sound is synthesised live with the Web Audio API (there are no audio files), and the map editor, tracing and debrief all run locally with no backend.',
+    teachersTitle: 'FOR SAFETY OFFICERS AND TEACHERS',
+    teachers:
+      'Use it as a conversation starter in a drill or a lesson. Trace your own floor plan from the evacuation map on the wall — or start from a sample building — play one round as a group, then open the debrief together. The route replay, the best route and the safety checklist give you concrete things to discuss: where the usual exit was blocked, where smoke gathered, which doors were felt before opening, and whether everyone reached the assembly point. Everything runs in the browser; the photo never leaves the device, and there is nothing to install.',
+    creditsTitle: 'CREDITS',
+    credits: [
+      'Textures: Poly Haven CC0 assets (see public/textures/CREDITS.md).',
+      'Fonts: Inter Tight, Instrument Serif, JetBrains Mono and Barlow Condensed via Fontsource (SIL Open Font License).',
+      'Sound: synthesised in the browser with the Web Audio API — no recorded audio.',
+      'Map tracing, editor, 3D world and debrief: original code for this project.',
+    ],
+  },
+  layout: {
+    maxWidth: 880, // px, content column width
+    pad: 24, // px, page padding
+    titleSize: 44, // px, ABOUT EXIT B (Barlow Condensed)
+    sectionSize: 11, // px, section titles
+    bodySize: 12, // px, body text
+    ruleTitleSize: 20, // px, rule lines (Barlow Condensed)
+    smallSize: 9, // px, source lines / labels
+    gap: 16, // px, section gap
+  },
+  colors: {
+    bg: '#0B0D10', // page background
+    panel: 'rgba(8, 12, 18, 0.86)', // section panel backing
+    border: 'rgba(143, 179, 199, 0.28)', // 1 px steel line
+    hairline: 'rgba(143, 179, 199, 0.14)', // row separators
+    bracket: '#8FB3C7', // corner brackets
+    steel: '#8FB3C7', // headings / chrome
+    body: 'rgba(206, 222, 232, 0.86)', // body text
+    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary text
+    steelFaint: 'rgba(143, 179, 199, 0.3)', // faint labels
+    green: '#3DFF8F', // rule accents / links
+    link: '#3DFF8F', // source links
+    amber: '#FFB020', // limits heading accent
+  },
+}
+
+/**
+ * PERF — polish stage 4: load speed and safety net.
+ *   - lazy loading / preload timings for the game and editor chunks (App.jsx)
+ *   - F3 performance overlay (fps, frame ms, draw calls, quality, NPC count)
+ *   - auto-pick of the starting quality preset from the first probeSeconds
+ *     of frame times (saved in localStorage so it does not flicker per round)
+ *   - error boundary / WebGL-missing card strings and layout
+ *
+ * Quick answers:
+ *   Quality storage ............ PERF.qualityStorageKey (localStorage)
+ *   Auto-pick thresholds ....... PERF.probe.highMaxMs / mediumMaxMs, probeSeconds
+ *   Preload delay .............. PERF.preloadDelayMs (after the hero has loaded)
+ *   F3 overlay ................. PERF.overlay.key / updateHz / layout / colors
+ *   Error card copy ............ PERF.strings
+ */
+export const PERF = {
+  qualityStorageKey: 'exitb.quality', // localStorage key for the remembered preset
+  preloadDelayMs: 1400, // ms after the landing hero mounts before preloading the game chunk
+  probe: {
+    seconds: 3, // seconds of frame times measured before auto-picking a starting preset
+    highMaxMs: 17, // avg frame ms at or under this → HIGH
+    mediumMaxMs: 26, // avg frame ms at or under this → MEDIUM (else LOW)
+  },
+  overlay: {
+    key: 'F3', // key that toggles the dev performance overlay
+    updateHz: 4, // overlay refresh rate (no per-frame React renders)
+    layout: {
+      top: 300, // px from the top-right (below the minimap and mute button)
+      right: 16,
+      padX: 8,
+      padY: 6,
+      fontSize: 9, // px mono
+      valueSize: 15, // px numbers (Barlow Condensed)
+      gap: 4,
+      minWidth: 132, // px
+    },
+    colors: {
+      panel: 'rgba(8, 12, 18, 0.82)',
+      border: 'rgba(143, 179, 199, 0.32)',
+      label: 'rgba(143, 179, 199, 0.6)',
+      value: '#8FB3C7',
+      good: '#3DFF8F',
+      warn: '#FFB020',
+      bad: '#FF3B3B',
+    },
+  },
+  strings: {
+    loading: 'LOADING…',
+    overlayTitle: 'PERF',
+    fps: 'FPS',
+    frame: 'FRAME',
+    calls: 'CALLS',
+    quality: 'QUALITY',
+    npcs: 'NPCS',
+    errorTitle: 'SOMETHING WENT WRONG.',
+    errorBody: 'RELOAD OR TRY A SAMPLE BUILDING.',
+    errorReload: 'RELOAD',
+    errorSample: 'TRY A SAMPLE BUILDING',
+    errorDetails: 'ERROR DETAILS',
+    webglTitle: 'WEBGL IS NOT AVAILABLE.',
+    webglBody:
+      'Exit B needs WebGL to draw the 3D building. Try a recent browser with hardware acceleration turned on, or open it on another device.',
+    webglSample: 'TRY A SAMPLE BUILDING',
+    webglReload: 'RELOAD',
+  },
+  errorCard: {
+    maxWidth: 520, // px
+    pad: 24, // px
+    titleSize: 30, // px (Barlow Condensed)
+    bodySize: 12, // px
+    smallSize: 9, // px
+    notch: 8, // px
   },
 }
 

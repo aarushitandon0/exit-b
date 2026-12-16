@@ -97,7 +97,14 @@ export default function AttractScene({ map, progressRef = null, apiRef = null })
     const scrollMode = Boolean(progressRef)
 
     // ---- renderer / scene -------------------------------------------------
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    // No WebGL (old browser / hardware acceleration off): skip the 3D hero and
+    // leave the static landing page working; the game shows its own message.
+    let renderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    } catch {
+      return
+    }
     // cap high-DPI rendering lower than the in-game canvas: the hero is a
     // cinematic backdrop and this keeps the scroll push smooth on integrated GPUs
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, ATTRACT.maxPixelRatio, 1.25))
