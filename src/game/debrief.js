@@ -93,7 +93,16 @@ function walkedToBlockedExit(runLog, seat, blockedExit) {
  * Safety checklist: one entry per rule with status 'done' | 'missed' | 'na',
  * a one-line why and a detail of what happened.
  */
-export function buildChecklist({ map, blockedExitId = null, result, runLog, hasBelongings = false, npcTotal = null }) {
+export function buildChecklist({
+  map,
+  blockedExitId = null,
+  result,
+  runLog,
+  hasBelongings = false,
+  npcTotal = null,
+  helper = undefined,
+  rollCall = undefined,
+}) {
   const S = DEBRIEF.strings.checklist
   const T = DEBRIEF.thresholds
   const ev = runLog.events
@@ -230,6 +239,34 @@ export function buildChecklist({ map, blockedExitId = null, result, runLog, hasB
     }
   }
 
+  // 12. Helped the coworker who needed help (mechanics 4, part 2). Included
+  // only when the caller passes helper info, so older callers keep the same
+  // checklist.
+  if (helper !== undefined) {
+    if (!helper || !helper.present) {
+      add('helped', 'na', S.items.helped.na)
+    } else if (helper.sheltered) {
+      add('helped', 'done', S.items.helped.done)
+    } else {
+      add('helped', 'missed', S.items.helped.missed)
+    }
+  }
+
+  // 13. Reported who was missing and where (floor warden roll call)
+  if (rollCall !== undefined) {
+    const rc = rollCall ?? {}
+    if (!rc.applicable) {
+      add('rollCall', 'na', S.items.rollCall.na)
+    } else if (rc.correct) {
+      add('rollCall', 'done', S.items.rollCall.done)
+    } else if (rc.submitted) {
+      const pct = Math.round((rc.partial ?? 0) * 100)
+      add('rollCall', 'missed', S.items.rollCall.partial(pct, rc.earned ?? 0, rc.total ?? 0))
+    } else {
+      add('rollCall', 'missed', S.items.rollCall.missed)
+    }
+  }
+
   return items
 }
 
@@ -275,6 +312,8 @@ export function buildDebrief({
   bestRoute = null,
   hasBelongings = false,
   npcTotal = null,
+  helper = undefined,
+  rollCall = undefined,
 }) {
   const W = DEBRIEF.weights
   const S = DEBRIEF.strings
@@ -315,7 +354,11 @@ export function buildDebrief({
     runLog,
     hasBelongings,
     npcTotal: npcCount,
+    helper,
+    rollCall,
   })
+  const hasHelperInfo = helper !== undefined && helper !== null
+  const shelteredCount = hasHelperInfo && helper.present && helper.sheltered ? 1 : 0
   const applicable = checklist.filter((c) => c.status !== 'na')
   const doneCount = applicable.filter((c) => c.status === 'done').length
   const safetyEarned = applicable.length > 0 ? (W.safety * doneCount) / applicable.length : 0
@@ -460,9 +503,17 @@ export function buildDebrief({
       safe: ev.npcsSafe,
       down: ev.npcsDown,
       evacuated: ev.npcsEvacuated,
-      summary: npcCount > 0 ? S.checklist.npcLine(ev.npcsSafe, npcCount) : null,
+      sheltered: shelteredCount,
+      summary:
+        npcCount > 0
+          ? hasHelperInfo
+            ? S.checklist.npcLineSheltered(ev.npcsSafe, npcCount, shelteredCount)
+            : S.checklist.npcLine(ev.npcsSafe, npcCount)
+          : null,
       downLine: npcCount > 0 && ev.npcsDown > 0 ? S.checklist.npcDown(ev.npcsDown) : null,
     },
+    helper: hasHelperInfo ? { present: Boolean(helper.present), sheltered: Boolean(helper.sheltered) } : null,
+    rollCall: rollCall !== undefined ? rollCall : null,
     // timing for the "built in X ms" note (Game fills these in)
     buildMs: 0,
     astarMs: 0,

@@ -5,7 +5,7 @@
 // offscreen canvas. The dynamic layer (smoke, fire, fog of war, exits, player)
 // is cheap: a few rects per cell plus a handful of shapes, redrawn ~10 Hz.
 
-import { DOORS, HUD, LIFT, OUTSIDE } from './constants.js'
+import { DOORS, HUD, LIFT, OUTSIDE, REFUGE } from './constants.js'
 
 const WALKABLE = new Set(['.', 'D', 'E', 'L', 'S'])
 const TAU = Math.PI * 2
@@ -475,6 +475,42 @@ function drawNpcs(ctx, npcs, view, fog, map) {
   }
 }
 
+// Area of refuge marker: a small green shield glyph on the live tactical
+// minimap (Training mode only — the posted wall map and Real mode do not draw
+// it). Always visible like exits, with a soft pulse.
+function drawRefuge(ctx, refuge, view, t) {
+  const { cell } = view
+  const cx = vx(view, refuge.cx)
+  const cy = vy(view, refuge.cz)
+  const pulse = 0.5 + 0.5 * Math.sin(t * TAU * REFUGE.minimap.pulseHz)
+  const s = Math.max(5, cell * REFUGE.minimap.glyphSize)
+  const w = s * 0.78
+  const h = s
+  const top = cy - h * 0.52
+  ctx.save()
+  ctx.globalAlpha = 0.78 + 0.22 * pulse
+  // shield outline
+  ctx.beginPath()
+  ctx.moveTo(cx - w / 2, top)
+  ctx.lineTo(cx + w / 2, top)
+  ctx.lineTo(cx + w / 2, top + h * 0.46)
+  ctx.quadraticCurveTo(cx + w / 2, top + h * 0.8, cx, top + h)
+  ctx.quadraticCurveTo(cx - w / 2, top + h * 0.8, cx - w / 2, top + h * 0.46)
+  ctx.closePath()
+  ctx.fillStyle = REFUGE.colors.minimapRefuge
+  ctx.fill()
+  // knocked-out plus (aid / refuge mark)
+  ctx.strokeStyle = REFUGE.colors.minimapInk
+  ctx.lineWidth = Math.max(1, s * 0.16)
+  ctx.beginPath()
+  ctx.moveTo(cx, top + h * 0.24)
+  ctx.lineTo(cx, top + h * 0.62)
+  ctx.moveTo(cx - w * 0.22, top + h * 0.43)
+  ctx.lineTo(cx + w * 0.22, top + h * 0.43)
+  ctx.stroke()
+  ctx.restore()
+}
+
 function drawAssembly(ctx, assembly, view, t) {
   const { cell } = view
   const cx = vx(view, assembly.worldX)
@@ -567,6 +603,8 @@ export function drawMinimap(ctx, staticLayer, map, state, t, fog = null) {
 
   // coworker dots: live minimap only, in-view cells only (fog of war)
   if (fog && state.npcs) drawNpcs(ctx, state.npcs, view, fog, map)
+  // area of refuge shield: live tactical minimap (Training) only
+  if (fog && state.refuge) drawRefuge(ctx, state.refuge, view, t)
 
   // exits stay visible even through fog, like the posted wall map
   drawExits(ctx, map, state.usualExit?.id ?? null, view)

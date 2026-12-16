@@ -5,7 +5,7 @@
 // No images, no downloaded models. Rendering only — npc.js owns all state.
 
 import * as THREE from 'three'
-import { NPC } from './constants.js'
+import { NPC, REFUGE } from './constants.js'
 import { lineOfSight } from './npc.js'
 
 const TAU = Math.PI * 2
@@ -81,7 +81,13 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
   const L = NPC.look
   const B = NPC.bubble
   const npcs = npcSystem.npcs
-  const n = Math.max(1, npcs.length)
+  // mechanics 4, part 2: the helper and the floor warden reuse the same four
+  // instanced body meshes (no extra draw calls for people); only the
+  // wheelchair parts and the warden's clipboard use the two prop meshes.
+  const people = npcs.slice()
+  if (npcSystem.helper) people.push(npcSystem.helper)
+  if (npcSystem.warden) people.push(npcSystem.warden)
+  const n = Math.max(1, people.length)
   const dummy = new THREE.Object3D()
   dummy.rotation.order = 'YXZ'
   const disposables = []
@@ -141,19 +147,61 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
 
   // per-NPC shirt colours (torso + arms share the shirt material)
   const color = new THREE.Color()
-  for (let i = 0; i < npcs.length; i++) {
-    color.setHex(npcs[i].shirt)
+  for (let i = 0; i < people.length; i++) {
+    const person = people[i]
+    color.setHex(person.role === 'warden' ? REFUGE.warden.vestColor : person.shirt)
     torsoMesh.setColorAt(i, color)
     armMesh.setColorAt(i * 2, color)
     armMesh.setColorAt(i * 2 + 1, color)
   }
   if (torsoMesh.instanceColor) torsoMesh.instanceColor.needsUpdate = true
   if (armMesh.instanceColor) armMesh.instanceColor.needsUpdate = true
-  if (npcs.length === 0) {
+  if (people.length === 0) {
     torsoMesh.visible = false
     headMesh.visible = false
     legMesh.visible = false
     armMesh.visible = false
+  }
+
+  // ---- extra props: wheelchair (3 parts + 2 wheels) and clipboard (2 parts)
+  // Two instanced draw calls total (propMesh + wheelMesh), shared by the helper
+  // and the warden. Instance colours give the steel frame, board and paper.
+  const propCount = (npcSystem.helper ? 3 : 0) + (npcSystem.warden ? 2 : 0)
+  const wheelCount = npcSystem.helper ? 2 : 0
+  const propGeo = track(new THREE.BoxGeometry(1, 1, 1))
+  const wheelGeo = track(new THREE.CylinderGeometry(0.29, 0.29, 0.055, 14))
+  wheelGeo.rotateZ(Math.PI / 2) // axle along local X
+  const propMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.25,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.06,
+    }),
+  )
+  const wheelMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x1c2026,
+      roughness: 0.85,
+      metalness: 0.1,
+      emissive: 0x1c2026,
+      emissiveIntensity: 0.08,
+    }),
+  )
+  const propMesh = makeInstanced(propGeo, propMat, Math.max(1, propCount))
+  const wheelMesh = makeInstanced(wheelGeo, wheelMat, Math.max(1, wheelCount))
+  propMesh.visible = propCount > 0
+  wheelMesh.visible = wheelCount > 0
+  if (propCount > 0) {
+    const propColors = []
+    if (npcSystem.helper) propColors.push(0x3c434d, 0x3c434d, 0x3c434d) // steel frame parts
+    if (npcSystem.warden) propColors.push(0x6b4a2f, 0xd9d6c8) // board, paper
+    for (let i = 0; i < propColors.length; i++) {
+      color.setHex(propColors[i])
+      propMesh.setColorAt(i, color)
+    }
+    if (propMesh.instanceColor) propMesh.instanceColor.needsUpdate = true
   }
 
   // ---- speech-bubble sprite pool (at most NPC.bubble.maxAlive alive) ------
@@ -186,13 +234,22 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
   }
 
   function poseNpc(npc, i, t) {
+    dummy.scale.set(1, 1, 1)
+    const isHelper = npc.role === 'helper'
+    const isWarden = npc.role === 'warden'
     const down = npc.state === 'down'
-    const sitting = npc.state === 'working' || down
-    const walking = npc.state === 'evacuating' && npc.moving
+    // the helper always sits in the wheelchair (even while being guided)
+    const sitting = isHelper ? true : npc.state === 'working' || down
+    const walking = !isHelper && !isWarden && npc.state === 'evacuating' && npc.moving
+    const rolling = isHelper && npc.moving
     const yaw = npc.yaw
     const lean = down ? -L.slump : sitting ? -L.sitLean : -0.03
     const hipY = sitting ? (down ? L.sitHipHeight - 0.08 : L.sitHipHeight) : L.hipHeight
-    const bob = walking ? Math.abs(Math.sin(npc.phase)) * L.bobHeight : 0
+    const bob = rolling
+      ? Math.abs(Math.sin(npc.phase)) * L.bobHeight * 0.5
+      : walking
+        ? Math.abs(Math.sin(npc.phase)) * L.bobHeight
+        : 0
     const cosL = Math.cos(lean)
     const sinL = Math.sin(-lean) // forward (local -Z) offset per metre up the torso
     const swing = walking ? Math.sin(npc.phase) * L.legSwing : 0
@@ -237,12 +294,63 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
       p = localToWorld(npc, sx, -shoulderFwd)
       dummy.position.set(p.x, shoulderY, p.z)
       let rotX
-      if (sitting) rotX = down ? 0.25 : 0.95
+      if (isWarden) rotX = 1.05 // both arms out front holding the clipboard
+      else if (sitting) rotX = down ? 0.25 : 0.95
       else rotX = side === 0 ? -armSwing : armSwing
       dummy.rotation.set(rotX, yaw, 0)
       dummy.updateMatrix()
       armMesh.setMatrixAt(i * 2 + side, dummy.matrix)
     }
+  }
+
+  function poseProps(t) {
+    if (!propMesh.visible && !wheelMesh.visible) return
+    let pi = 0
+    const helper = npcSystem.helper
+    if (helper) {
+      // wheelchair: seat, backrest, footrest (local -Z is forward)
+      const parts = [
+        { p: [0, 0.52, 0.02], s: [0.46, 0.07, 0.46] },
+        { p: [0, 0.82, 0.24], s: [0.46, 0.56, 0.06] },
+        { p: [0, 0.18, -0.4], s: [0.38, 0.05, 0.26] },
+      ]
+      for (const part of parts) {
+        const w = localToWorld(helper, part.p[0], part.p[2])
+        dummy.position.set(w.x, part.p[1], w.z)
+        dummy.rotation.set(0, helper.yaw, 0)
+        dummy.scale.set(part.s[0], part.s[1], part.s[2])
+        dummy.updateMatrix()
+        propMesh.setMatrixAt(pi++, dummy.matrix)
+      }
+      // two wheels spinning with the roll phase
+      for (let side = 0; side < 2; side++) {
+        const lx = side === 0 ? -0.3 : 0.3
+        const w = localToWorld(helper, lx, 0.08)
+        dummy.position.set(w.x, 0.3, w.z)
+        dummy.rotation.set(helper.phase * 1.6, helper.yaw, 0)
+        dummy.scale.set(1, 1, 1)
+        dummy.updateMatrix()
+        wheelMesh.setMatrixAt(side, dummy.matrix)
+      }
+    }
+    const warden = npcSystem.warden
+    if (warden) {
+      // clipboard: board + paper held in front of the chest
+      const board = localToWorld(warden, 0, -0.28)
+      dummy.position.set(board.x, 1.12, board.z)
+      dummy.rotation.set(-0.55, warden.yaw, 0)
+      dummy.scale.set(0.3, 0.4, 0.025)
+      dummy.updateMatrix()
+      propMesh.setMatrixAt(pi++, dummy.matrix)
+      const paper = localToWorld(warden, 0, -0.3)
+      dummy.position.set(paper.x, 1.12, paper.z)
+      dummy.rotation.set(-0.55, warden.yaw, 0)
+      dummy.scale.set(0.24, 0.32, 0.012)
+      dummy.updateMatrix()
+      propMesh.setMatrixAt(pi++, dummy.matrix)
+    }
+    if (propMesh.visible) propMesh.instanceMatrix.needsUpdate = true
+    if (wheelMesh.visible) wheelMesh.instanceMatrix.needsUpdate = true
   }
 
   function updateBubbles(dt, t, player) {
@@ -251,7 +359,7 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
     const maxD = B.maxDistance
     // which NPCs want a bubble this frame (in range and visible)?
     const desired = []
-    for (const npc of npcs) {
+    for (const npc of people) {
       if (!npc.bubbleText) continue
       const dx = npc.x - px
       const dz = npc.z - pz
@@ -288,7 +396,7 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
     }
 
     for (const slot of bubbles) {
-      const npc = slot.npcIndex >= 0 ? npcs[slot.npcIndex] : null
+      const npc = slot.npcIndex >= 0 ? people[slot.npcIndex] : null
       if (npc) {
         if (slot.text !== npc.bubbleText) {
           slot.text = npc.bubbleText
@@ -296,7 +404,9 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
           slot.texture.needsUpdate = true
         }
         const down = npc.state === 'down'
-        const sitting = npc.state === 'working' || down
+        const isHelper = npc.role === 'helper'
+        const isWarden = npc.role === 'warden'
+        const sitting = isHelper || (!isWarden && (npc.state === 'working' || down))
         const baseY = down ? B.downHeight : sitting ? B.seatedHeight : B.standingHeight
         slot.sprite.position.set(npc.x, baseY + Math.sin(t * 2.2 + npc.index) * 0.02, npc.z)
       }
@@ -313,11 +423,12 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
   }
 
   function update(dt, t, player) {
-    for (let i = 0; i < npcs.length; i++) poseNpc(npcs[i], i, t)
+    for (let i = 0; i < people.length; i++) poseNpc(people[i], i, t)
     torsoMesh.instanceMatrix.needsUpdate = true
     headMesh.instanceMatrix.needsUpdate = true
     legMesh.instanceMatrix.needsUpdate = true
     armMesh.instanceMatrix.needsUpdate = true
+    poseProps(t)
     updateBubbles(dt, t, player)
   }
 
@@ -333,7 +444,7 @@ export function createNpcVisuals(scene, npcSystem, { map, doors } = {}) {
   }
 
   function dispose() {
-    scene.remove(torsoMesh, headMesh, legMesh, armMesh)
+    scene.remove(torsoMesh, headMesh, legMesh, armMesh, propMesh, wheelMesh)
     for (const slot of bubbles) scene.remove(slot.sprite)
     for (const d of disposables) {
       if (d.dispose) d.dispose()

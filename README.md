@@ -116,6 +116,104 @@ The in-game **How to play** card (press `?` while paused) is the authoritative l
 
 Everything runs in the browser. The only optional network call (a vision-model map reader) is **off by default**, so the shipped game needs no API key and no server. See [section 9](#9-limitations-and-threats-to-validity).
 
+### 5.1 Layered architecture
+
+```mermaid
+flowchart TB
+  subgraph Client["Browser (no backend required)"]
+    subgraph Shell["Application shell"]
+      L["Landing page + live 3D attract scene"]
+      R["MapReader: straighten → trace → editor"]
+      G["Game screen (Game.jsx)"]
+      AB["About page"]
+    end
+    subgraph Pure["Pure logic modules — no DOM, no Three.js, Node-testable"]
+      MAP["maps/*: photoToMap · homography · traceAssist · editorOps · seats"]
+      FIRE["fire.js"]
+      SMOKE["smoke.js"]
+      DOORS["doors.js"]
+      NPCS["npc.js (coworkers · helper · refuge · warden · roll call)"]
+      COLL["collision.js"]
+      OUT["outside.js"]
+      ROUTE["bestRoute.js (A*)"]
+      RND["round.js"]
+      LOG["runLog.js"]
+      DEB["debrief.js"]
+      K["constants.js (all tunables)"]
+    end
+    subgraph Render["Three.js rendering layer"]
+      WORLD["world.js · textures.js · furnish.js"]
+      FVIS["fireVisuals.js · smokeVisuals.js"]
+      NVIS["npcVisuals.js · refugeVisuals.js · outsideVisuals.js"]
+      POST["postfx.js (bloom · SMAA · N8AO · grade)"]
+    end
+    subgraph UI["DOM HUD, overlays and audio"]
+      HUD["Hud.jsx · minimap.js · compass.js · hudStore.js"]
+      OVER["EndScreens.jsx · RollCall.jsx · Debrief.jsx · debriefDraw.js · HowToPlay.jsx"]
+      AUDIO["audio.js (synthesised Web Audio)"]
+    end
+  end
+  subgraph Optional["Optional server-side only (off by default)"]
+    API["api/read-map.js → Fireworks vision model"]
+  end
+
+  L --> G
+  L --> R
+  R --> MAP --> G
+  G --> Pure
+  G --> Render
+  G --> UI
+  G --> AUDIO
+  R -. "MAPREAD.liveAI = true" .-> API
+```
+
+**Dependency rule:** arrows only point downward. `constants.js` has no imports; the pure modules import only each other and constants; `Game.jsx` is the single orchestrator that owns the runtime objects and wires sims → renderers → HUD; React components never import simulation state directly except through `hudStateRef` and the tiny external stores in `hudStore.js`. This is what makes the fire, smoke, door, round, NPC, route and scoring logic testable in plain Node without a browser or WebGL.
+
+### 5.2 Module map
+
+| Layer | Files | Responsibility |
+|---|---|---|
+| Entry / shell | `main.jsx`, `App.jsx` | Screen state machine (`landing` / `game` / `upload` / `about`), lazy-loaded chunks, seat rotation, map hand-off |
+| Landing | `landing/*` | GSAP ScrollTrigger + Lenis cinematic story, live Three.js attract scene, original SVG plan art |
+| Photo → map | `maps/MapReader.jsx`, `StraightenView.jsx`, `MapEditor.jsx`, `EditorCanvas.jsx`, `homography.js`, `traceAssist.js`, `editorOps.js`, `photoToMap.js`, `examples.js`, `SamplePicker.jsx`, `seats.js` | Upload/downscale/EXIF, 4-corner perspective warp, optional adaptive-threshold assist, hand tracing, validation, undo/redo, import/export, sample picker |
+| World building | `world.js`, `textures.js`, `furnish.js`, `outsideVisuals.js`, `refugeVisuals.js` | Grid → 3D walls/doors/windows/ceiling, procedural + CC0 textures, seeded furniture, outdoor margin, assembly point, refuge sign/decal |
+| Simulation | `fire.js`, `smoke.js`, `doors.js`, `round.js`, `collision.js`, `outside.js`, `liftBelongings.js`, `npc.js`, `bestRoute.js` | Fire cellular spread, hot-layer smoke, door state/heat, 60 s round + breath, circle-vs-grid collision, outdoor rules, lift trap, belongings, coworkers/helper/warden/refuge/roll call, A* best route |
+| Visual effects | `fireVisuals.js`, `smokeVisuals.js`, `npcVisuals.js`, `postfx.js`, `audio.js` | Instanced flames/puffs/capsules, raymarched volume, post-processing, synthesised sound graph |
+| Records & scoring | `runLog.js`, `debrief.js`, `debriefDraw.js`, `Debrief.jsx` | Allocation-free run recorder, score + checklist, blueprint replay canvas, share card |
+| HUD & overlays | `Hud.jsx`, `minimap.js`, `compass.js`, `hudStore.js`, `EndScreens.jsx`, `RollCall.jsx`, `HowToPlay.jsx`, `ErrorBoundary.jsx` | Timer/breath/status/team/key chips/prompt/minimap/compass, briefing, roll call, result, debrief, help, error boundary |
+| Tunables | `constants.js` | Every gameplay, look, sound, layout and copy value in commented blocks (`PLAYER`, `FIRE`, `SMOKE_VIS`, `DOORS`, `OUTSIDE`, `LIFT`, `BELONGINGS`, `NPC`, `REFUGE`, `HUD`, `RESULT`, `LOOK`, `DEBRIEF`, `SOUND`, `HOWTO`, `ABOUT`, `PERF`, `EDITOR`, `MAPREAD`, `TRACE`, `GRID`) |
+
+### 5.3 Data flow: from a photo on the wall to a scored drill
+
+```mermaid
+flowchart LR
+  P["Photo of evacuation plan"] --> S["Straighten: 4-point homography"]
+  S --> T["Trace: hand-drawn rooms / doors / exits / seats\n(optional trace assist)"]
+  T --> MJ["Map JSON\n(width, height, cells, exits, seats, youAreHere)"]
+  MJ --> V{"validateMap\n(closed border, ≥2 exits, all exits reachable)"}
+  V -- errors --> E["Editor issues list — PLAY disabled"]
+  V -- ok --> FZ["furnishMap (seeded, runtime-only)\nrooms · furniture · belongings · blocked mask"]
+  FZ --> W3D["Three.js building + outdoor margin"]
+  MJ --> SIM["Runtime sims\nfire · smoke · doors · round · NPCs · helper · warden"]
+  W3D --> LOOP["Frame loop (Game.jsx)"]
+  SIM --> LOOP
+  LOOP --> HUD["HUD · minimap · compass · audio"]
+  SIM --> RL["runLog (0.25 s samples + events)"]
+  RL --> DB["Debrief: score, checklist, replay, share card"]
+```
+
+### 5.4 Runtime state ownership
+
+| State | Owner | Update cadence | Read by |
+|---|---|---|---|
+| Player pose, speed, camera | `Game.jsx` local `player` object | every frame | renderer, HUD, audio, NPCs, runLog |
+| Fire / smoke / doors / round / NPCs | pure module instances created in `Game.jsx` effect | per frame / fixed sim timers | renderers, HUD, runLog, debrief |
+| HUD text, bars, minimap | `hudStateRef` (mutable ref) + DOM/canvas | written every frame, read at 10 Hz by `Hud.jsx` | `Hud.jsx`, `minimap.js`, `compass.js` |
+| Interaction prompt / team list | `hudStore.js` external stores | only on change / 10 Hz | `InteractionPrompt`, `TeamStatus` |
+| Overlays (briefing, roll call, result, debrief) | React state in `Game.jsx` | rare transitions only | overlay components |
+| Preferences (mute, quality, map mode, how-to-seen) | `localStorage` with try/catch | on change | `audio.js`, `Game.jsx`, `Hud.jsx` |
+| Run record | `runLog.js` preallocated typed arrays | 0.25 s samples + event writes | `debrief.js` on demand |
+
 ## 6. Methods and models
 
 All models are deliberately simplified. They are tuned for clarity and feel, not for engineering accuracy.
@@ -152,6 +250,12 @@ Four to six deterministic, seeded coworkers per map, with different reaction del
 - the **doubter** keeps working ("probably just a drill") until the player shouts or a long timer expires;
 - the **coworker who needs help** (wheelchair or crutches) moves slowly, can be guided to an **area of refuge**, and must be reported to the floor warden at the roll call.
 
+**The helper and the area of refuge (mechanics 4, part 2).** One coworker per map (none on maps with fewer than 4 coworkers) is placed deterministically in a room away from the exits, within about 14 cells of the seat where possible. They start in state **NEEDS HELP**, never evacuate alone, and ask for help in a speech bubble. Pressing **H** within about 1.6 cells starts **GUIDING**: the helper follows at half normal walking speed (the player is slowed a little while guiding), stops and calls "Wait for me!" if the player gets more than 5 cells ahead, resumes when the player comes back within 3.5 cells, and **H** again releases them. The helper's smoke exposure and exposure timer build 1.6× faster than other NPCs, so the route to the refuge matters.
+
+The refuge is chosen deterministically from the map: if the map has stairs (`S`), the floor cluster next to the stairs cell farthest from the fire start; otherwise a floor spot just inside a non-blocked exit lobby, away from the fire. It is never in the seat room when another choice exists, and it is always reachable from the helper's start. When the guided helper reaches it and the player is within a few cells, the helper becomes **SHELTERED** (green in the team list, "I'll wait here. Tell them where I am.") and is no longer the player's responsibility to move — only to report.
+
+**Floor warden and roll call.** A floor warden in a hi-vis vest with a clipboard stands at the assembly point ("Is everyone here?"). On a win where at least one coworker is not SAFE, a **roll call panel** opens before the result screen: tick every missing coworker and choose where each was last (AREA OF REFUGE / A DESK INSIDE / THE BLOCKED EXIT / I DON'T KNOW). A sheltered helper is *not* SAFE until responders arrive, so they must be ticked and placed at AREA OF REFUGE; a coworker who went NOT RESPONDING is mapped from their last location. The warden answers "Thank you. I'll tell the fire service." only when the selected set and every location are right; one resubmit is allowed, partial credit is shown in the debrief, and only a fully correct answer counts as DONE.
+
 ### 6.6 Auto-furnisher
 
 A deterministic function (seeded by the map) flood-fills rooms separated by doors, classifies them by size and shape (open office, meeting room, classroom, storage, corridor), applies a building type (office, school, hostel) and places instanced furniture. After placing, it re-checks that every exit remains reachable from every seat, that rooms stay connected, and that aisles remain; it removes items until all hold. Furniture is computed at runtime and never stored in the map file.
@@ -168,6 +272,148 @@ A deterministic function (seeded by the map) flood-fills rooms separated by door
 
 The checklist has about a dozen items (moved promptly, avoided smoke, crouched, felt doors, did not open a hot door, closed doors behind you, did not use the lift, did not grab belongings, warned others, went to the assembly point and stayed out, did not follow the crowd, helped and reported). Items that do not apply to a map (for example no lift) are excluded from the score. The debrief also renders a top-down replay of your path against the best path and a 1080 x 1350 shareable card.
 
+### 6.8 Game loop and scheduling
+
+The whole game is one `requestAnimationFrame` loop in `Game.jsx`. The frame delta is clamped to 0.05 s so a slow tab never teleports the player through a wall or lets fire jump several cells at once. Simulation modules run on their own internal clocks, so frame rate changes timing smoothness but not simulation rates.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant RAF as requestAnimationFrame
+  participant G as Game.update(dt)
+  participant SIM as fire · smoke · doors · round · NPCs
+  participant LOG as runLog
+  participant UI as hudStateRef / stores
+  participant R as Renderer (postfx / direct)
+
+  RAF->>G: rawDt → dt = min(rawDt, 0.05)
+  G->>G: input · crouch easing · turn smoothing · walk accel
+  G->>G: moveWithCollision (walls · furniture · doors · outdoor · NPC circles)
+  G->>G: bump check · grab hold fast-forward · lift trigger
+  G->>SIM: fire.step(dt) · smoke.step(dt) · doors.update(dt) · round.update(dt) · npcs.update(dt)
+  G->>LOG: runLog.update(dt, x, z, stance, breath, exposure, fireDist, moving)
+  G->>UI: write hud state (10 Hz team sync; prompt on change)
+  G->>G: camera · env · fire/smoke/NPC/outside/refuge visuals · audio.update
+  G->>R: smoke depth prepass → post.render() or renderer.render()
+```
+
+```text
+frame():
+  rawDt = clock.getDelta(); dt = min(rawDt, 0.05)
+  audio.update(dt, phase === 'playing' ? state : null)
+  pulse belongings glow
+  if paused: return
+  if briefing: render frozen scene; when timer ends/skip → start round clock
+  if !resultActive: update(dt)          // freezes sims behind roll call/result
+  render()
+  update perf stats, quality probe / auto-drop, F3 overlay
+```
+
+| System | Rate / period | Notes |
+|---|---|---|
+| Player movement, camera, head-bob | every frame | acceleration 11 / deceleration 14, drag-to-look, crouch smoothing |
+| Fire spread | every 3.5 s (2 s start delay) | one weighted ignition per interval |
+| Smoke spread | every 1.1 s + continuous thickening | 0.055 concentration/s, hot layer descends 0.036 m/s |
+| Door heat re-check | about 1 s | far-side fire/smoke scan per door |
+| NPC logic | 10 Hz (`logicDt` 0.1 s) | movement interpolated every frame; ≤ 1 BFS re-plan per tick |
+| Round timer / breath | every frame | 60 s, breath drain 0.12/s in smoke (×0.5 crouched), recover 0.06/s |
+| Run recorder | 0.25 s samples | events written on occurrence, allocation-free |
+| HUD DOM + minimap | 10 Hz (`setInterval`) | React does not re-render during play |
+| Audio | every frame | one AudioContext, persistent loops + pooled one-shots |
+| Performance overlay | 4 Hz | F3, off by default |
+
+### 6.9 State machines
+
+**Round and phases**
+
+```mermaid
+stateDiagram-v2
+  [*] --> Briefing
+  Briefing --> Inside: briefing ends or any key
+  Inside --> Outside: player steps into an exit cell
+  Outside --> Inside: re-enters the building → FAILED (re-entered)
+  Outside --> Won: reaches assembly point → ESCAPED (reached-assembly)
+  Inside --> Lost: burned · no-breath · time-up · lift
+  Outside --> Lost: time-up
+  Won --> [*]
+  Lost --> [*]
+```
+
+**Door**
+
+```mermaid
+stateDiagram-v2
+  [*] --> Closed: map 'D' cell (interior doors start closed; seat-room doors start open)
+  Closed --> Open: E opens
+  Open --> Closed: E closes if the player circle is clear
+  Closed --> Hot: fire or dense smoke on the far side (~1 s recheck)
+  Hot --> Closed: far side clears
+  note right of Hot
+    Opening a hot door anyway bursts smoke
+    into the player's side, flashes orange,
+    causes cough jitter and is recorded.
+  end note
+```
+
+**Coworker NPC**
+
+```mermaid
+stateDiagram-v2
+  [*] --> Working: seeded placement + reaction delay
+  Working --> Alerted: shout in range
+  Alerted --> Evacuating: reaction delay expires
+  Working --> Evacuating: reaction delay expires (doubter: 30 s timeout)
+  Evacuating --> Milling: crowd-follower reaches the blocked usual exit
+  Milling --> Alerted: shout in range
+  Milling --> Evacuating: 20 s timeout redirects to a safe exit
+  Evacuating --> Safe: exit cell → assembly stand radius
+  Evacuating --> Down: 6 s continuous smoke or standing in fire
+  Milling --> Down: smoke or fire
+```
+
+**Helper**
+
+```mermaid
+stateDiagram-v2
+  [*] --> NeedsHelp: deterministic placement
+  NeedsHelp --> Guided: H within 1.6 cells
+  Guided --> NeedsHelp: H again (release)
+  Guided --> Waiting: player more than 5 cells ahead
+  Waiting --> Guided: player within 3.5 cells
+  Guided --> Sheltered: helper at refuge and player within 3 cells
+  NeedsHelp --> Down: fire or smoke (×1.6 exposure)
+  Guided --> Down
+  Waiting --> Down
+  Sheltered --> [*]
+```
+
+**Roll call**
+
+```mermaid
+stateDiagram-v2
+  [*] --> Skipped: everyone SAFE · round lost · no coworkers
+  [*] --> Open: won and at least one coworker not SAFE
+  Open --> Open: wrong submit (attempt 1) → "Are you sure? Check the list again."
+  Open --> Closed: correct submit OR attempt 2 exhausted
+  Closed --> ResultScreen: warden line stays 2 s
+  Skipped --> ResultScreen
+```
+
+### 6.10 Algorithms, formulas and complexity
+
+| Model | Rule / formula | Complexity |
+|---|---|---|
+| Perspective warp | Homography `x' = (h11 x + h12 y + h13) / (h31 x + h32 y + 1)`, `y' = (h21 x + h22 y + h23) / (h31 x + h32 y + 1)`; 4 point pairs give 8 linear equations solved for the 8 unknowns (DLT), inverse-mapped with bilinear sampling | O(W·H) per warp |
+| Trace assist | Integral image `I`; adaptive threshold `T(x,y) = mean_window(x,y) · (1 − t)` (Bradley–Roth); dark pixel if `v < T`; majority vote per grid cell; HSV blob detection for green exit symbols and the red/blue seat dot; shape heuristics reject arrows and bands | O(W·H) threshold, O(cells) vote |
+| Fire | Weighted cellular automaton on the 4-neighbour walkable graph; `P(candidate) ∝ w`, `w = 0.08` if source or destination is a closed door, else `1`; one ignition per 3.5 s; walls never ignite | O(burning × 4) per spread |
+| Smoke | Per-cell concentration `c ∈ [0,1]`; spread every 1.1 s with falloff 0.82, ×1.35 into doors, ×1.3 into exits, ×0.08 through closed doors; continuous thickening 0.055/s; target layer bottom `b*(c) = 2.6 + (0.6 − 2.6)·c`; actual bottom banks toward target at 0.036 m/s; exposure `E = clamp(c · smoothstep(b − 0.22, b + 0.22, eye), 0, 1)` | O(cells) per spread |
+| Breath | `dBreath/dt = −0.12·(0.5 if crouched else 1)` when `E > 0.18`, else `+0.06`; loss at `breath ≤ 0` | O(1) per frame |
+| NPC pathing | BFS on the grid (two tiers: avoid smoke > 0.25, else allow it); hot closed doors blocked; cool closed doors opened on passage; 10 Hz logic with one re-plan per tick budget | O(cells) per BFS, ≤ 10/s |
+| Best route | A* on building + outdoor margin cells, unit step cost, Manhattan heuristic to the assembly cell; blocked usual exit and furniture excluded | O(V log V) |
+| Refuge choice | Stairs: for each `S` cell, floor cluster at Chebyshev radius 1 (fallback 2); pick the cluster whose `S` cell maximises distance to the fire-start cells; otherwise floor cells at Manhattan radius 1 (fallback 2–3) from each non-blocked exit, farthest from fire; seat-room candidates filtered out if any other exists; reachability BFS from the helper start | O(cells) |
+| Roll call | Missing set `M = {p : state(p) ≠ SAFE}` (sheltered helper included); WHERE(p): `sheltered → refuge`, within 1.5 of refuge → `refuge`, within 3.5 of blocked exit → `blocked-exit`, inside building → `desk`, else `unknown`; `partial = (Σ selection-flag correctness + Σ correct WHERE for p∈M) / (|people| + |M|)`; `correct` iff selection set equals `M` and all WHEREs match | O(people) |
+| Score | `40·[won] + 20·(timeLeft/60 − stillPenalty) + 15·min(1, bestLen/actualLen) + 10·breath + 15·(done/applicable)` | O(1) |
+
 ## 7. Implementation
 
 - **Front end:** React and Vite; Three.js for rendering; the `postprocessing` library for bloom, SMAA, grain, vignette and ambient occlusion; GSAP ScrollTrigger and Lenis for the scroll-driven landing page.
@@ -176,29 +422,122 @@ The checklist has about a dozen items (moved promptly, avoided smoke, crouched, 
 - **Performance design:** instanced meshes for walls, doors, props, flames, smoke and people; a fixed pool of six real lights reassigned to the nearest fixtures so shaders never recompile; one soft shadow; lazy-loaded game chunk so the landing page loads without Three.js game code; error boundary and a clear message if WebGL is unavailable.
 - **Accessibility:** reduced-motion mode is respected on the landing page, briefing and replay; the status line is announced with `aria-live="polite"`; the interface has a minimal mode and a clean mode. Touch controls are out of scope; the game is intended for a laptop with a keyboard.
 
+### 7.1 Rendering pipeline and draw-call budget
+
+```mermaid
+flowchart LR
+  subgraph Scene["Scene graph (built once per map)"]
+    GEO["Walls · floor · ceiling · doors · windows\n(instanced / merged geometry)"]
+    PROP["Furniture · belongings · lift · stairs\n(9 instanced prop meshes)"]
+    EXTRA["Outdoor margin · fence · poles · assembly sign"]
+    REF["Refuge sign · decal · rim"]
+    DYN["Fire billboards · ember points · smoke puffs\nNPC capsules · wheelchair/clipboard props · bubbles"]
+  end
+  subgraph Frame["Each frame"]
+    PRE["Smoke depth prepass (soft particles / High volume)"]
+    POST["EffectPass (High/Medium):\nSMAA · bloom · CA · grade · vignette · grain · N8AO (High)"]
+    DIRECT["Direct render + ACES (Low)"]
+  end
+  Scene --> PRE --> POST
+  PRE --> DIRECT
+  LIGHTS["Fixed pool of 6 real lights\n(5 point + 1 shadowed spot) reassigned to nearest fixtures"] -.-> Frame
+```
+
+| Budget item | Design |
+|---|---|
+| People | 4 instanced meshes shared by all coworkers, the helper and the warden; 2 extra instanced meshes for the wheelchair parts + warden clipboard; bubbles are pooled sprites (≤ 6) |
+| Lights | fixed pool of 6 real lights; street lights and fixture reassignment never grow the pool, so shaders never recompile |
+| Shadows | one 1024 shadow map on the single downward spot light (PCF + radius) |
+| Fire | 3 instanced billboard layers per burning cell + instanced floor glow + 80 shared ember points + one shared fire light |
+| Smoke | Medium: 460 instanced puffs + depth prepass; Low: 220 puffs, no prepass; High: half-res 28-step raymarched volume (16-slice Data3DTexture) composited first in the EffectPass |
+| Quality | High → Medium → Low cycle with **G**; auto-drop one level when rolling average frame time stays above 22 ms for 3 s; starting preset probed from the first 3 s and stored in `localStorage` |
+| HUD | DOM + 2D canvas only, above the WebGL canvas; 10 Hz refresh, no React re-render during play |
+
+### 7.2 Performance engineering
+
+- **Allocation-free hot paths.** `runLog.update()` writes into preallocated `Float32Array` / `Uint8Array` columns and event slots; NPC pathfinding reuses scratch typed arrays (`bfsDist`, `bfsPrev`, `bfsQueue`); the minimap static layer is drawn once offscreen.
+- **Decoupled rates.** Rendering is per frame; simulation logic is per frame or 10 Hz depending on the model; HUD text/minimap and audio/puff tints run at 10 Hz. Heavy work (debrief A*, canvas replay, share card) is built only when the player opens it.
+- **Bounded search.** NPC re-plans share a one-BFS-per-10-Hz-tick budget; the best route is computed on demand from a single source to one goal.
+- **Lazy loading.** `App.jsx` lazy-loads `Game`, `MapReader` and `About`; the landing page preloads the game chunk after the hero or on hover. `ErrorBoundary` and a WebGL check catch startup failures.
+- **Measured costs (development laptop, headless Chromium + SwiftShader where noted):** debrief build 4–21 ms; NPC logic 0.02–0.05 ms/frame average in Node; audio update ~0.1 ms/frame; minimap redraw ~1.5 ms.
+
+### 7.3 Audio graph (all synthesised)
+
+```mermaid
+flowchart LR
+  G["Game audioState\n(phase · position · speed · smoke · fire distance)"] --> AUD["audio.js"]
+  AUD --> LOOP["Persistent loops:\nalarm two-tone · fire crackle/pops · outdoor wind + siren · briefing drone"]
+  AUD --> ONE["One-shot voice pool (≤ 16):\nfootsteps · cough · door tap/creak/slam · lift · grab · shout · heartbeat · UI · outcome"]
+  LOOP --> FILTER["Smoke low-pass filter\n(audioHook.muffle)"]
+  ONE --> FILTER
+  FILTER --> MASTER["Master gain + compressor limiter"]
+  MASTER --> OUT["AudioContext destination"]
+```
+
+Sound is silent on the landing page, during pause and during the roll call; the `AudioContext` is created on the first user gesture inside the game. Mute is persisted in `localStorage` and reflected on the HUD speaker button.
+
+### 7.4 Robustness, privacy and failure handling
+
+- **Never trust a traced map:** `validateMap` runs after every editor edit and on every generated map; PLAY is disabled while errors exist.
+- **Runtime-only generation:** furniture, belongings, NPCs, the helper, the refuge, the warden, the outdoor margin and the assembly point are all created from the map at runtime and never written into map JSON.
+- **Storage is optional:** all `localStorage` access is wrapped in try/catch (private mode still plays).
+- **Photos stay local:** the optional server-side vision reader is disabled by default (`MAPREAD.liveAI = false`); no API key ships in the client bundle.
+- **Error paths:** WebGL missing → clear card instead of a crash; runtime errors → error boundary with reload / sample buttons; bad imported JSON → plain editor error message; slow/failed upload → retry / try another photo / sample building.
+
 ## 8. Verification and evaluation
 
 ### 8.1 Automated tests
 
-Run `npm test`. At the time of writing the suite had **127 passing node tests** covering the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
+Run `npm test`. At the time of writing the suite had **140 passing node tests** covering the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, the helper / area of refuge / floor-warden roll call, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
+
+| Test file | Tests | Focus |
+|---|---:|---|
+| `photoToMap.test.mjs` | 10 | reading → grid builder, validation, edge cases |
+| `editorOps.test.mjs` | 11 | paint/fill/exit/seat/undo/redo/validation, scripted trace speed |
+| `samples.test.mjs` | 6 | sample shapes, solvability per seat, furnishing all building types |
+| `homography.test.mjs` | 8 | identity, affine, perspective, inverse, bilinear, warp |
+| `traceAssist.test.mjs` | 7 | adaptive threshold, blobs, options, corridor handling |
+| `doors.test.mjs` | 11 | door state, hot logic, spread rates, collision, look-at, runLog |
+| `outside.test.mjs` | 13 | round phases, assembly placement, stay-out, outdoor sims |
+| `liftBelongings.test.mjs` | 10 | lift trigger, fast-forward, belongings placement, samples |
+| `npc.test.mjs` | 16 | placement, pathing, follower/doubter, shout, smoke, bump, runLog |
+| `debrief.test.mjs` | 12 | best route A*, scoring, checklist, replay timeline |
+| `audio.test.mjs` | 8 | audio helpers and `SOUND` sanity |
+| `about.test.mjs` | 3 | About copy and sources |
+| `perf.test.mjs` | 3 | performance tunables |
+| `refuge.test.mjs` | 13 | helper placement + refuge choice on all 6 maps × seats, follow/wait/release, exposure multiplier, sheltering, roll call correctness, recorder events, checklist items, warden |
 
 ### 8.2 Browser checks
 
 Flows were exercised end to end in headless Chromium (software rendering) on three hand-made samples (office, school, hostel) and three pre-traced real plans: upload, straighten, trace, validate, play, all four endings, debrief, share-card download, About and How-to-play, error boundary and WebGL-missing paths, with no console errors.
+
+The helper / refuge / roll call flow (mechanics 4, part 2) was verified in headless Chromium (Playwright + SwiftShader, dev server with a test hook injected by request interception, fire and smoke frozen for determinism) on all three samples and two pre-traced examples (`1.map.json`, `2.map.json`):
+
+| Map | Mode | Result |
+|---|---|---|
+| office1 | guided to refuge, wrong roll call first, correct resubmit | `[H] HELP COWORKER` → guided → SHELTERED → roll call before result → retry line → thank line → debrief: helped DONE, roll call DONE, "2 of 6 coworkers reached safety, 1 sheltered" |
+| school1 | left without helping, wrong roll call twice | helper stays NEEDS HELP → roll call retry line twice → debrief: helped MISSED, roll call MISSED (9% partial), "1 of 6 coworkers reached safety, 0 sheltered" |
+| hostel1 | guided to refuge, correct roll call first try | helped DONE, roll call DONE, "1 of 7 coworkers reached safety, 1 sheltered" |
+| example1 | guided to refuge, wrong then correct resubmit | helped DONE, roll call DONE, "2 of 7 coworkers reached safety, 1 sheltered" |
+| example2 | left without helping, correct roll call | helped MISSED, roll call DONE, "3 of 7 coworkers reached safety, 0 sheltered" |
+
+In every run the roll call panel opened before the result screen, the result screen stayed hidden behind it, the warden's line matched the attempt, the recorder events (`helperStartedAt`, `helperGuidedSeconds`, `helperShelteredAt`, `rollCallSubmitted`, `rollCallCorrect`, `rollCallAttempts`) matched the final answer, and the debrief checklist contained 13 items. Zero console errors.
 
 ### 8.3 Measurements
 
 | Item | Result |
 |---|---|
 | Debrief build (A* and scoring) | about 4 to 21 ms |
-| NPC logic (5 to 6 NPCs, Node) | about 0.02 to 0.04 ms per frame on average |
+| NPC logic (5 to 6 NPCs + helper, Node, 30 s at 60 fps) | avg 0.017 to 0.051 ms/frame; p99 0.26 to 0.92 ms; rare single-frame spikes up to 6.1 ms (idle helper) / 2.4 ms (guided helper) |
+| Draw calls at Low under SwiftShader at spawn | office1 55, school1 55, hostel1 54, example1 67, example2 46 (+2 NPC prop/wheelchair meshes, up to +3 refuge meshes when in view) |
 | Audio update | about 0.1 ms per frame |
 | Landing page JavaScript | about 306 kB transferred; game chunk loaded separately |
+| Bundle after polish split | landing index 1,071 kB (gzip 310 kB); Game chunk 582 kB (gzip 247 kB); MapReader 75 kB; About 3.7 kB |
 | Frame rate on a real GPU | `<FILL IN from the F3 overlay: laptop model, quality preset, fps>` |
 
 ### 8.4 What was not verified
 
-Frame rate on real graphics hardware at the highest quality preset (development used software rendering), audio by ear, touch input, and browsers other than Chromium. These are tracked in section 9.
+Frame rate on real graphics hardware at the highest quality preset (development used software rendering), audio by ear, touch input, and browsers other than Chromium. These are tracked in section 9. For mechanics 4 part 2, the in-browser helper walk to the refuge was shortened by placing the helper one cell from the refuge (full follow-path behaviour is covered by the node tests), the in-browser runs froze fire and smoke for determinism, and the refuge sign/decal were checked for rendering without console errors rather than reviewed by eye.
 
 ## 9. Limitations and threats to validity
 
@@ -236,23 +575,69 @@ Optional (off by default): the live vision-model map reader reads `FIREWORKS_API
 
 ### Tuning
 
-All gameplay and look values live in commented blocks in `src/game/constants.js` (for example `SMOKE_VIS`, `DOORS`, `NPC`, `OUTSIDE`, `DEBRIEF`, `SOUND`, `PERF`, `EDITOR`). The sample buildings are in `src/maps/` and the pre-traced real plans are in `public/examples/`.
+All gameplay and look values live in commented blocks in `src/game/constants.js` (for example `SMOKE_VIS`, `DOORS`, `NPC`, `REFUGE`, `OUTSIDE`, `DEBRIEF`, `SOUND`, `PERF`, `EDITOR`). The sample buildings are in `src/maps/` and the pre-traced real plans are in `public/examples/`.
+
+Quick answers for the helper / refuge / roll call feature:
+
+| What to change | Constant |
+|---|---|
+| Helper walking speed (fraction of `NPC.speed`) | `REFUGE.helper.speedFactor` |
+| Guiding distance before "Wait for me!" (and follow / resume / prompt distances) | `REFUGE.helper.guideDistance` (also `followDistance`, `resumeDistance`, `promptDistance`) |
+| Player slowdown while guiding | `REFUGE.helper.playerSlowFactor` |
+| Helper smoke exposure multiplier | `REFUGE.helper.smokeExposureMultiplier` |
+| Refuge choice (stairs cluster / exit lobby radius, fallback) | `REFUGE.choice` (`stairsClusterRadius`, `stairsFallbackRadius`, `exitLobbyRadius`, `awayFromFireWeight`) |
+| Roll call text (title, WHERE options, warden lines, submit) | `REFUGE.strings.rollCall` |
+| Helper / warden speech lines and prompts | `REFUGE.strings` (`helperHelp`, `waitForMe`, `sheltered`, `wardenAsk`, `promptHelp`, `promptRelease`) |
+| Roll call attempts / line time / blocked-exit radius | `REFUGE.rollCall` (`maxAttempts`, `lineSeconds`, `blockedExitRadius`, `refugeRadius`) |
+| Warden look / bubble distance | `REFUGE.warden` (`vestColor`, `sideOffset`, `bubbleDistance`) |
+| Refuge sign / decal / minimap colours | `REFUGE.colors`, `REFUGE.minimap` |
 
 ## 12. Project structure
 
 ```
 exit-b/
-  api/                  optional serverless map reader (off by default)
-  docs/                 session log, reader tuning notes
+  api/
+    read-map.js         optional serverless vision map reader (off by default)
+  docs/                 reader tuning notes
   prompts/              the prompts used to build the project with Claude Code
   public/
-    examples/           example plan photos and their pre-traced map JSON
+    examples/           example plan photos (1–3.png) + pre-traced maps (1–3.map.json)
     textures/           CC0 textures and CREDITS.md
   src/
-    landing/            scroll-driven landing page
-    maps/               map format, validator, photo tracing, editor, samples
-    game/               simulation, rendering, HUD, audio, debrief
-  tests/                node tests for the pure modules
+    main.jsx            React entry
+    App.jsx             screen flow: landing → game / upload (editor) / about
+    About.jsx           About page (sources, limits, credits)
+    index.css           HUD, result, roll call, debrief, editor, picker styles
+    landing/
+      Landing.jsx       scroll-driven chapters (GSAP ScrollTrigger + Lenis)
+      StoryArt.jsx      original SVG plan art, corridor card, rule pictograms
+      storyConfig.js    copy + motion config
+      landing.css       landing tokens and layout
+    maps/
+      office1.json / school1.json / hostel1.json   hand-made sample buildings
+      photoToMap.js     pure reading → grid builder + validateMap
+      homography.js     pure 4-point perspective warp
+      traceAssist.js    pure adaptive threshold + blob finder
+      editorOps.js      pure editor operations, history, validation
+      seats.js          multi-seat helpers
+      examples.js       example photo + pre-traced map loader
+      MapReader.jsx / StraightenView.jsx / MapEditor.jsx / EditorCanvas.jsx
+      SamplePicker.jsx
+    game/
+      constants.js      all tunables, strings and colours (incl. NPC, REFUGE, DEBRIEF)
+      Game.jsx          orchestrator: frame loop, sims, renderers, HUD state, overlays
+      world.js / textures.js / furnish.js          3D building + furniture
+      fire.js / smoke.js / doors.js / round.js      pure sims
+      collision.js / outside.js / liftBelongings.js pure movement + rules
+      npc.js            coworkers, helper, refuge choice, warden, roll call scoring
+      bestRoute.js / runLog.js / debrief.js         pure A*, recorder, score/checklist
+      fireVisuals.js / smokeVisuals.js / npcVisuals.js
+      outsideVisuals.js / refugeVisuals.js / postfx.js
+      audio.js          synthesised Web Audio graph
+      Hud.jsx / minimap.js / compass.js / hudStore.js
+      EndScreens.jsx / RollCall.jsx / Debrief.jsx / debriefDraw.js
+      HowToPlay.jsx / ErrorBoundary.jsx
+  tests/                node --test suite (14 files, 140 tests)
   CLAUDE.md             living "Current state" notes kept by Claude Code
 ```
 

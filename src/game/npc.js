@@ -16,7 +16,7 @@
 // concentrationAt / exposureAt. Doors are opened through DoorSystem.open()
 // (never hot doors) so the existing leaf swing animates.
 
-import { DOORS, NPC, OUTSIDE, PLAYER } from './constants.js'
+import { DOORS, NPC, OUTSIDE, PLAYER, REFUGE } from './constants.js'
 import { isWalkable } from './fire.js'
 import { isOutdoorWalkable } from './outside.js'
 import { moveWithCollision } from './collision.js'
@@ -316,6 +316,366 @@ export function placeNpcs(map, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// mechanics 4, part 2: helper placement, area of refuge, roll call (pure)
+// ---------------------------------------------------------------------------
+
+/**
+ * Deterministic placement for the coworker who needs help (wheelchair).
+ * One per map, none on very small maps with fewer than REFUGE.helper.minNpcs
+ * coworkers. Prefers a floor cell in a room away from exits, within about
+ * REFUGE.helper.maxDistanceFromSeat cells of the seat, never on furniture,
+ * door, exit, lift, stairs or another person. Returns a spec like placeNpcs
+ * entries (role 'helper') or null.
+ */
+export function placeHelper(map, opts = {}) {
+  const { blocked = null, belongings = null, occupied = [], seed = NPC.seed } = opts
+  const seat = opts.seat ?? map.youAreHere ?? seatsOf(map)[0] ?? null
+  const H = REFUGE.helper
+  if (occupied.length < H.minNpcs) return null
+  const W = map.width
+  const cells = map.cells
+  const { rooms, roomOf } = detectRooms(map)
+  const rng = mulberry32((hashString(mapSeedKey(map)) ^ seed ^ 0x51f7) >>> 0)
+  const reach = seat ? reachFrom(map, blocked, seat.x, seat.y) : null
+  const seatRoom = seat && inBounds(map, seat.x, seat.y) ? roomOf[idx(map, seat.x, seat.y)] : -1
+  const exits = map.exits ?? []
+  const roomHasExit = new Uint8Array(Math.max(1, rooms.length))
+  for (const ex of exits) {
+    if (!inBounds(map, ex.x, ex.y)) continue
+    const r = roomOf[idx(map, ex.x, ex.y)]
+    if (r >= 0) roomHasExit[r] = 1
+  }
+  const occupiedSet = new Set(occupied.map((p) => idx(map, p.x, p.y)))
+  if (seat) occupiedSet.add(idx(map, seat.x, seat.y))
+  if (belongings) occupiedSet.add(idx(map, belongings.x, belongings.y))
+  const seatX = seat ? seat.x + 0.5 : 0
+  const seatZ = seat ? seat.y + 0.5 : 0
+
+  const cands = []
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < W; x++) {
+      if (cells[y][x] !== '.') continue // never a wall, door, exit, lift or stairs cell
+      const i = y * W + x
+      if (occupiedSet.has(i)) continue
+      if (blocked && blocked[i]) continue
+      if (reach && !reach[i]) continue
+      const cx = x + 0.5
+      const cz = y + 0.5
+      const distSeat = Math.hypot(cx - seatX, cz - seatZ)
+      let distExit = Infinity
+      for (const ex of exits) {
+        const d = Math.hypot(cx - (ex.x + 0.5), cz - (ex.y + 0.5))
+        if (d < distExit) distExit = d
+      }
+      const room = roomOf[i]
+      cands.push({
+        x,
+        y,
+        i,
+        distSeat,
+        distExit,
+        room,
+        inExitRoom: room >= 0 && roomHasExit[room] === 1,
+        desk: deskScore(map, blocked, x, y),
+      })
+    }
+  }
+  if (cands.length === 0) return null
+
+  // preference tiers: near the seat, away from exits, not in an exit room
+  const tiers = [
+    (c) =>
+      c.distSeat <= H.maxDistanceFromSeat &&
+      c.distExit >= H.minExitDistance &&
+      !c.inExitRoom &&
+      c.room !== seatRoom,
+    (c) => c.distSeat <= H.maxDistanceFromSeat && c.distExit >= H.minExitDistance && !c.inExitRoom,
+    (c) => c.distSeat <= H.maxDistanceFromSeat && c.distExit >= H.minExitDistance,
+    (c) => c.distSeat <= H.maxDistanceFromSeat,
+    () => true,
+  ]
+  let pool = []
+  for (const pass of tiers) {
+    pool = cands.filter(pass)
+    if (pool.length > 0) break
+  }
+  pool = pool.slice().sort((a, b) => {
+    const sa = a.distExit + (a.room !== seatRoom ? 2 : 0) + a.desk * 0.15
+    const sb = b.distExit + (b.room !== seatRoom ? 2 : 0) + b.desk * 0.15
+    return sb - sa || a.y - b.y || a.x - b.x
+  })
+  const top = pool.slice(0, Math.min(H.candidatePool, pool.length))
+  const pick = top[Math.floor(rng() * top.length)]
+
+  const usedNames = new Set(occupied.map((p) => p.name))
+  const name = NPC.names.find((n) => !usedNames.has(n)) ?? 'HELPER'
+  return {
+    index: occupied.length,
+    id: 'npc-helper',
+    name,
+    shirt: H.shirt,
+    role: 'helper',
+    x: pick.x,
+    y: pick.y,
+    cx: pick.x + 0.5,
+    cz: pick.y + 0.5,
+    yaw: rng() * TAU,
+    reactionDelay: 0,
+    rngSeed: (hashString(`${pick.x},${pick.y},helper`) ^ seed ^ 0x9e37) >>> 0,
+  }
+}
+
+/**
+ * Deterministic area-of-refuge choice for a map.
+ * - If the map has stairs (S cells): the floor cell cluster next to the stairs
+ *   cell that is farthest from the fire start (walkable cells inside the
+ *   blocked usual exit, like fire.js), never the blocked exit.
+ * - Otherwise: a floor spot just inside a NON-blocked exit lobby, farthest
+ *   from the fire start.
+ * - Never in the seat room when another choice exists, and always reachable
+ *   from the helper's start (or the seat when there is no helper).
+ * Returns { x, y, cx, cz, kind, room, exitId, stairs, fireDistance } or null.
+ */
+export function chooseRefuge(map, opts = {}) {
+  const { blocked = null } = opts
+  const seat = opts.seat ?? map.youAreHere ?? seatsOf(map)[0] ?? null
+  const start = opts.helperStart ?? seat
+  const usualExit = opts.usualExit ?? null
+  const W = map.width
+  const H = map.height
+  const cells = map.cells
+  const C = REFUGE.choice
+  const { rooms, roomOf } = detectRooms(map)
+  const seatRoom = seat && inBounds(map, seat.x, seat.y) ? roomOf[idx(map, seat.x, seat.y)] : -1
+
+  // fire start: walkable neighbours of the usual (blocked) exit, like fire.js
+  const fireCells = []
+  if (usualExit) {
+    for (const [dx, dy] of DIRS4) {
+      const x = usualExit.x + dx
+      const y = usualExit.y + dy
+      if (inBounds(map, x, y) && WALKABLE.has(cells[y][x])) fireCells.push({ x, y })
+    }
+    if (fireCells.length === 0) fireCells.push({ x: usualExit.x, y: usualExit.y })
+  } else if (seat) {
+    fireCells.push({ x: seat.x, y: seat.y })
+  }
+  const distToFire = (x, y) => {
+    let best = Infinity
+    for (const f of fireCells) {
+      const d = Math.hypot(x + 0.5 - (f.x + 0.5), y + 0.5 - (f.y + 0.5))
+      if (d < best) best = d
+    }
+    return Number.isFinite(best) ? best : 0
+  }
+
+  const reach = start ? reachFrom(map, blocked, start.x, start.y) : null
+  const usable = (x, y) => {
+    if (!inBounds(map, x, y)) return false
+    if (cells[y][x] !== '.') return false
+    const i = y * W + x
+    if (blocked && blocked[i]) return false
+    if (reach && !reach[i]) return false
+    if (seat && x === seat.x && y === seat.y) return false
+    return true
+  }
+  const seatRoomFilter = (list) => {
+    if (list.length === 0) return list
+    const outside = list.filter((c) => roomOf[idx(map, c.x, c.y)] !== seatRoom)
+    return outside.length > 0 ? outside : list
+  }
+
+  // ---- stairs clusters -----------------------------------------------------
+  const stairsCells = []
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (cells[y][x] === 'S') stairsCells.push({ x, y })
+    }
+  }
+  const stairCandidates = []
+  for (const s of stairsCells) {
+    let cluster = []
+    for (const radius of [C.stairsClusterRadius, C.stairsFallbackRadius]) {
+      cluster = []
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          if (dx === 0 && dy === 0) continue
+          const x = s.x + dx
+          const y = s.y + dy
+          if (usable(x, y)) cluster.push({ x, y })
+        }
+      }
+      if (cluster.length > 0) break
+    }
+    if (cluster.length === 0) continue
+    cluster.sort((a, b) => {
+      const da = Math.abs(a.x - s.x) + Math.abs(a.y - s.y)
+      const db = Math.abs(b.x - s.x) + Math.abs(b.y - s.y)
+      return da - db || b.x - a.x || b.y - a.y
+    })
+    stairCandidates.push({
+      ...cluster[0],
+      kind: 'stairs',
+      stairs: s,
+      fireDist: distToFire(s.x, s.y),
+    })
+  }
+
+  // ---- non-blocked exit lobby spots ---------------------------------------
+  const lobbyCandidates = []
+  const exits = map.exits ?? []
+  for (const ex of exits) {
+    if (usualExit && ex.id === usualExit.id) continue // blocked exit is never the refuge
+    const before = lobbyCandidates.length
+    for (let dy = -C.exitLobbyRadius; dy <= C.exitLobbyRadius; dy++) {
+      for (let dx = -C.exitLobbyRadius; dx <= C.exitLobbyRadius; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) !== C.exitLobbyRadius) continue
+        const x = ex.x + dx
+        const y = ex.y + dy
+        if (usable(x, y)) {
+          lobbyCandidates.push({ x, y, kind: 'exit-lobby', exitId: ex.id, fireDist: distToFire(x, y) })
+        }
+      }
+    }
+    // widen the search if the immediate lobby ring had no usable floor cell
+    for (let r = C.exitLobbyRadius + 1; r <= 3 && lobbyCandidates.length === before; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) + Math.abs(dy) !== r) continue
+          const x = ex.x + dx
+          const y = ex.y + dy
+          if (usable(x, y)) {
+            lobbyCandidates.push({ x, y, kind: 'exit-lobby', exitId: ex.id, fireDist: distToFire(x, y) })
+          }
+        }
+      }
+    }
+  }
+
+  // ---- pick: stairs if the map has any usable stairs cluster, else lobby --
+  const pickFarthestFromFire = (list) => {
+    const pool = seatRoomFilter(list)
+    return pool
+      .slice()
+      .sort((a, b) => b.fireDist - a.fireDist || a.y - b.y || a.x - b.x)[0]
+  }
+  let chosen = null
+  if (stairsCells.length > 0) {
+    chosen = pickFarthestFromFire(stairCandidates)
+    if (!chosen) chosen = pickFarthestFromFire(lobbyCandidates)
+  } else {
+    chosen = pickFarthestFromFire(lobbyCandidates)
+  }
+  if (!chosen) {
+    const fallback = []
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (usable(x, y)) fallback.push({ x, y, kind: 'floor', fireDist: distToFire(x, y) })
+      }
+    }
+    chosen = pickFarthestFromFire(fallback)
+    if (!chosen && start) chosen = { x: start.x, y: start.y, kind: 'floor', fireDist: 0 }
+  }
+  if (!chosen) return null
+  return {
+    x: chosen.x,
+    y: chosen.y,
+    cx: chosen.x + 0.5,
+    cz: chosen.y + 0.5,
+    kind: chosen.kind,
+    room: roomOf[idx(map, chosen.x, chosen.y)],
+    exitId: chosen.exitId ?? null,
+    stairs: chosen.stairs ?? null,
+    fireDistance: chosen.fireDist,
+  }
+}
+
+/** WHERE? option for one non-SAFE person, from their state and last location. */
+export function rollCallOptionOf(person, ctx = {}) {
+  const { map, refuge, blockedExit } = ctx
+  if (person.state === 'sheltered') return 'refuge'
+  if (
+    refuge &&
+    Math.hypot(person.x - refuge.cx, person.z - refuge.cz) <= REFUGE.rollCall.refugeRadius
+  ) {
+    return 'refuge'
+  }
+  if (
+    blockedExit &&
+    Math.hypot(person.x - (blockedExit.x + 0.5), person.z - (blockedExit.y + 0.5)) <=
+      REFUGE.rollCall.blockedExitRadius
+  ) {
+    return 'blocked-exit'
+  }
+  if (map) {
+    const cx = Math.floor(person.x)
+    const cy = Math.floor(person.z)
+    if (cx >= 0 && cy >= 0 && cx < map.width && cy < map.height) return 'desk'
+    return 'unknown'
+  }
+  return 'unknown'
+}
+
+/** Expected roll call answer per person: missing = not SAFE (sheltered counts as missing). */
+export function rollCallExpected(people, ctx = {}) {
+  return people.map((p) => {
+    const missing = p.state !== 'safe'
+    return {
+      id: p.id,
+      name: p.name,
+      state: p.state,
+      missing,
+      where: missing ? rollCallOptionOf(p, ctx) : null,
+    }
+  })
+}
+
+/** Roll call is needed on a win when at least one coworker is not SAFE. */
+export function rollCallNeeded(people) {
+  return people.some((p) => p.state !== 'safe')
+}
+
+/**
+ * Score a roll call submission. selection: { selected: [ids], where: { id: option } }.
+ * Correct when the selected set equals the non-SAFE set AND every non-SAFE
+ * person's WHERE matches their expected option (sheltered helper -> refuge;
+ * NOT RESPONDING -> last location mapped to an option). Returns
+ * { correct, partial (0..1), earned, total, rows }.
+ */
+export function evaluateRollCall(people, selection = {}, ctx = {}) {
+  const expected = rollCallExpected(people, ctx)
+  const selectedSet = new Set(selection.selected ?? [])
+  const where = selection.where ?? {}
+  let selectionCorrect = 0
+  let whereCorrect = 0
+  let missingCount = 0
+  const rows = expected.map((e) => {
+    const selected = selectedSet.has(e.id)
+    const choice = where[e.id] ?? null
+    const selectionOk = selected === e.missing
+    const whereOk = e.missing ? selected && choice === e.where : true
+    if (selectionOk) selectionCorrect += 1
+    if (e.missing) {
+      missingCount += 1
+      if (whereOk) whereCorrect += 1
+    }
+    return { ...e, selected, choice, selectionOk, whereOk }
+  })
+  const total = expected.length + missingCount
+  const earned = selectionCorrect + whereCorrect
+  return {
+    correct: selectionCorrect === expected.length && whereCorrect === missingCount,
+    partial: total > 0 ? earned / total : 1,
+    earned,
+    total,
+    selectionCorrect,
+    whereCorrect,
+    missingCount,
+    rows,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // pure helpers: line of sight, shout range, team state
 // ---------------------------------------------------------------------------
 
@@ -403,6 +763,11 @@ export function teamStateOf(state) {
       return 'evacuating'
     case 'safe':
       return 'safe'
+    case 'needs-help':
+    case 'guided':
+      return 'help'
+    case 'sheltered':
+      return 'sheltered'
     case 'down':
       return 'silent'
     default:
@@ -439,6 +804,55 @@ export function createNpcSystem(map, opts = {}) {
   const npcs = specs.map((spec) => createNpcState(spec))
   const byIndex = npcs
   const outsideOpt = { margin }
+
+  // ---- mechanics 4, part 2: helper, area of refuge and floor warden -------
+  const helperSpec = placeHelper(map, {
+    blocked,
+    seat: opts.seat,
+    belongings,
+    occupied: specs,
+    seed,
+  })
+  const helper = helperSpec ? createNpcState(helperSpec) : null
+  const refuge = chooseRefuge(map, {
+    blocked,
+    seat: opts.seat,
+    helperStart: helperSpec ? { x: helperSpec.x, y: helperSpec.y } : opts.seat,
+    usualExit,
+  })
+  const warden = assembly
+    ? {
+        index: npcs.length + (helper ? 1 : 0),
+        id: 'warden',
+        name: REFUGE.strings.wardenName,
+        role: 'warden',
+        state: 'warden',
+        teamState: 'safe',
+        x:
+          assembly.worldX +
+          (assembly.side === 'north' || assembly.side === 'south' ? REFUGE.warden.sideOffset : 0),
+        z:
+          assembly.worldZ +
+          (assembly.side === 'east' || assembly.side === 'west' ? REFUGE.warden.sideOffset : 0),
+        yaw:
+          assembly.side === 'north'
+            ? Math.PI
+            : assembly.side === 'south'
+              ? 0
+              : assembly.side === 'west'
+                ? -Math.PI / 2
+                : Math.PI / 2,
+        moving: false,
+        phase: 0,
+        exposure: 0,
+        inSmoke: false,
+        coughing: false,
+        bubbleText: '',
+        bubbleTime: 0,
+        bubbleGap: 0.4,
+        bubbleSeq: 0,
+      }
+    : null
 
   // ---- pathfinding scratch (preallocated; one BFS at a time) --------------
   const cols = W + margin * 2
@@ -767,13 +1181,366 @@ export function createNpcSystem(map, opts = {}) {
     return true
   }
 
+  // ---- mechanics 4, part 2: helper logic -----------------------------------
+
+  function helperIsNearRefuge(h) {
+    if (!refuge) return false
+    return Math.hypot(h.x - refuge.cx, h.z - refuge.cz) <= REFUGE.helper.refugeRadius
+  }
+
+  function becomeSheltered(h, time) {
+    setState(h, 'sheltered')
+    h.path = null
+    h.pathIndex = 0
+    h.moving = false
+    h.waiting = false
+    h.atRefuge = true
+    h.currentSpeed = 0
+    say(h, REFUGE.strings.sheltered, 3.5)
+    h.bubbleGap = 3.0
+    if (hooks.onHelperSheltered) hooks.onHelperSheltered(h, time)
+  }
+
+  function startGuiding(h, time) {
+    if (!h || h.state !== 'needs-help') return false
+    setState(h, 'guided')
+    h.path = null
+    h.pathIndex = 0
+    h.waiting = false
+    h.atRefuge = false
+    h.replanTimer = 0
+    h.bubbleText = ''
+    h.bubbleTime = 0
+    h.bubbleSeq += 1
+    if (hooks.onHelperStart) hooks.onHelperStart(h, time)
+    return true
+  }
+
+  function releaseHelper(h) {
+    if (!h || h.state !== 'guided') return false
+    setState(h, 'needs-help')
+    h.path = null
+    h.pathIndex = 0
+    h.moving = false
+    h.waiting = false
+    h.atRefuge = false
+    h.currentSpeed = 0
+    say(h, REFUGE.strings.helperHelp, REFUGE.helper.bubbleSeconds)
+    h.bubbleGap = REFUGE.helper.bubbleGap
+    return true
+  }
+
+  /** [H] prompt for the helper: { kind: 'help' | 'release', distance } or null. */
+  function helperPrompt(px, pz) {
+    if (!helper) return null
+    const d = Math.hypot(helper.x - px, helper.z - pz)
+    if (helper.state === 'needs-help' && d <= REFUGE.helper.promptDistance) {
+      return { kind: 'help', distance: d }
+    }
+    if (helper.state === 'guided') return { kind: 'release', distance: d }
+    return null
+  }
+
+  function planHelperFollow(h, ctx) {
+    const p = ctx.player
+    if (!p) return
+    const sx = Math.floor(h.x)
+    const sy = Math.floor(h.z)
+    const nearRefuge =
+      refuge && Math.hypot(p.x - refuge.cx, p.z - refuge.cz) <= REFUGE.helper.playerNearRefuge
+    const tx = nearRefuge ? refuge.x : Math.floor(p.x)
+    const ty = nearRefuge ? refuge.y : Math.floor(p.z)
+    let path = null
+    if (inBounds(map, tx, ty) && WALKABLE.has(cells[ty][tx])) {
+      path = pathToCell(sx, sy, tx, ty, 'inside', ctx)
+    }
+    if (!path) {
+      // player is out of the building (or unreachable): walk to the closest
+      // reachable inside cell instead and wait there
+      for (let tier = 0; tier < 2 && !path; tier++) {
+        bfs(sx, sy, tier === 1, 'inside', ctx)
+        let bestGi = -1
+        let bestD = Infinity
+        for (let i = 0; i < total; i++) {
+          if (bfsDist[i] < 0) continue
+          const cx = gx(i)
+          const cy = gy(i)
+          if (cx < 0 || cy < 0 || cx >= W || cy >= H) continue
+          const d = Math.hypot(cx + 0.5 - p.x, cy + 0.5 - p.z)
+          if (d < bestD) {
+            bestD = d
+            bestGi = i
+          }
+        }
+        if (bestGi >= 0) path = reconstruct(bestGi)
+      }
+    }
+    setPath(h, path)
+  }
+
+  function tickHelper(dt, ctx, budget) {
+    if (!helper) return
+    const h = helper
+    if (h.bumpTimer > 0) h.bumpTimer = Math.max(0, h.bumpTimer - dt)
+    if (h.bumpCooldown > 0) h.bumpCooldown = Math.max(0, h.bumpCooldown - dt)
+    if (h.bubbleTime > 0) {
+      h.bubbleTime -= dt
+      if (h.bubbleTime <= 0) {
+        h.bubbleTime = 0
+        h.bubbleText = ''
+        h.bubbleSeq += 1
+      }
+    }
+    if (h.coughTime > 0) {
+      h.coughTime -= dt
+      if (h.coughTime <= 0) {
+        h.coughTime = 0
+        h.coughing = false
+      }
+    }
+
+    if (h.state === 'sheltered') {
+      // keep the "I'll wait here" line available whenever the player looks back
+      if (h.bubbleText === '') {
+        h.bubbleGap -= dt
+        if (h.bubbleGap <= 0) {
+          say(h, REFUGE.strings.sheltered, 3.5)
+          h.bubbleGap = 3.0
+        }
+      }
+      return
+    }
+    if (h.state === 'down') return
+
+    // ---- standing in fire: collapsed in fire → NOT RESPONDING ------------
+    if (ctx.fire) {
+      const fx = Math.floor(h.x)
+      const fy = Math.floor(h.z)
+      if (ctx.fire.isFireAt(fx, fy)) {
+        becomeDown(h)
+        return
+      }
+    }
+
+    // ---- smoke exposure: the helper's exposure builds faster ---------------
+    const mult = REFUGE.helper.smokeExposureMultiplier
+    const rawExp = ctx.smoke ? ctx.smoke.exposureAt(h.x, h.z, PLAYER.eyeHeight) : 0
+    const exp = Math.min(1, rawExp * mult)
+    h.exposure = exp
+    if (exp > NPC.smoke.exposureThreshold) {
+      h.inSmoke = true
+      h.smokeTime += dt * mult
+      h.coughTimer -= dt
+      if (h.coughTimer <= 0 && h.coughTime <= 0) {
+        h.coughing = true
+        h.coughTime = NPC.smoke.coughSeconds
+        h.coughTimer =
+          NPC.smoke.coughMinGap + h.rng() * (NPC.smoke.coughMaxGap - NPC.smoke.coughMinGap)
+      }
+      if (h.smokeTime >= NPC.smoke.downSeconds) {
+        becomeDown(h)
+        return
+      }
+    } else {
+      h.inSmoke = false
+      h.smokeTime = Math.max(0, h.smokeTime - dt * NPC.smoke.recoverRate)
+      h.coughing = false
+    }
+
+    if (h.state === 'needs-help') {
+      if (h.bubbleText === '') {
+        h.bubbleGap -= dt
+        if (h.bubbleGap <= 0) {
+          say(h, REFUGE.strings.helperHelp, REFUGE.helper.bubbleSeconds)
+          h.bubbleGap = REFUGE.helper.bubbleGap
+        }
+      }
+      h.moving = false
+      return
+    }
+    if (h.state !== 'guided') return
+
+    const p = ctx.player
+    if (!p) return
+    const d = Math.hypot(p.x - h.x, p.z - h.z)
+
+    // player too far ahead: stop and wait ("Wait for me!")
+    if (d > REFUGE.helper.guideDistance) {
+      if (!h.waiting) {
+        h.waiting = true
+        h.path = null
+        h.pathIndex = 0
+        say(h, REFUGE.strings.waitForMe, REFUGE.helper.waitBubbleSeconds)
+        h.bubbleGap = REFUGE.helper.waitBubbleGap
+      } else if (h.bubbleText === '') {
+        h.bubbleGap -= dt
+        if (h.bubbleGap <= 0) {
+          say(h, REFUGE.strings.waitForMe, REFUGE.helper.waitBubbleSeconds)
+          h.bubbleGap = REFUGE.helper.waitBubbleGap
+        }
+      }
+      h.moving = false
+      return
+    }
+    if (h.waiting) {
+      if (d > REFUGE.helper.resumeDistance) {
+        h.moving = false
+        return
+      }
+      h.waiting = false
+      h.replanTimer = 0
+    }
+
+    // reached the refuge: wait for the player, then SHELTERED
+    const playerNearRefuge =
+      refuge && Math.hypot(p.x - refuge.cx, p.z - refuge.cz) <= REFUGE.helper.playerNearRefuge
+    if (refuge && helperIsNearRefuge(h)) {
+      if (playerNearRefuge) {
+        becomeSheltered(h, ctx.time)
+        return
+      }
+      h.atRefuge = true
+      h.moving = false
+      h.path = null
+      h.pathIndex = 0
+      return
+    }
+    h.atRefuge = false
+
+    // a step or two behind the player: stop until they move on
+    if (!playerNearRefuge && d <= REFUGE.helper.followDistance) {
+      h.moving = false
+      h.path = null
+      h.pathIndex = 0
+      h.replanTimer = 0
+      return
+    }
+
+    h.replanTimer -= dt
+    if ((h.replanTimer <= 0 || !h.path) && budget.left > 0) {
+      budget.left -= 1
+      planHelperFollow(h, ctx)
+      h.replanTimer = REFUGE.helper.replanSeconds
+    }
+  }
+
+  function moveHelper(h, dt, ctx) {
+    if (!h || h.state !== 'guided' || h.waiting || h.atRefuge) {
+      if (h) h.moving = false
+      return
+    }
+    if (!h.path || h.pathIndex >= h.path.length) {
+      h.moving = false
+      return
+    }
+    let speed = NPC.speed * REFUGE.helper.speedFactor
+    if (h.inSmoke) speed *= NPC.smoke.slowFactor
+    if (h.bumpTimer > 0) speed *= NPC.bump.npcSlowFactor
+    h.currentSpeed = speed
+    if (!openDoorAhead(h, ctx)) {
+      h.replanTimer = 0
+      h.moving = false
+      return
+    }
+    let tx = h.x
+    let tz = h.z
+    let hasTarget = false
+    let guard = 0
+    while (h.path && h.pathIndex < h.path.length && guard < 4) {
+      const wp = h.path[h.pathIndex]
+      const wx = wp.x + 0.5
+      const wz = wp.y + 0.5
+      const d = Math.hypot(wx - h.x, wz - h.z)
+      if (d <= NPC.path.waypointRadius) {
+        h.pathIndex += 1
+        guard += 1
+        continue
+      }
+      tx = wx
+      tz = wz
+      hasTarget = true
+      break
+    }
+    if (!hasTarget) {
+      h.moving = false
+      return
+    }
+    let dx = tx - h.x
+    let dz = tz - h.z
+    const dist = Math.hypot(dx, dz)
+    if (dist < 1e-5) {
+      h.moving = false
+      return
+    }
+    dx /= dist
+    dz /= dist
+
+    // keep a little apart from the other people
+    let sepX = 0
+    let sepZ = 0
+    const minSep = NPC.path.separationRadius
+    for (const other of byIndex) {
+      const ox = h.x - other.x
+      const oz = h.z - other.z
+      const d2 = ox * ox + oz * oz
+      if (d2 >= minSep * minSep || d2 < 1e-6) continue
+      const d = Math.sqrt(d2)
+      const push = (minSep - d) / minSep
+      sepX += (ox / d) * push
+      sepZ += (oz / d) * push
+    }
+
+    const step = Math.min(speed * dt, dist)
+    const vx = dx * step + sepX * NPC.path.separationStrength * dt
+    const vz = dz * step + sepZ * NPC.path.separationStrength * dt
+    const moved = moveWithCollision(
+      map,
+      h.x,
+      h.z,
+      vx,
+      vz,
+      NPC.radius,
+      blocked,
+      doors ? doors.closedMask : null,
+      outsideOpt,
+    )
+    h.x = moved.x
+    h.z = moved.z
+    h.yaw = Math.atan2(-dx, -dz)
+    h.moving = true
+    h.phase += speed * dt * NPC.look.walkPhaseRate
+  }
+
+  function tickWarden(dt, ctx) {
+    if (!warden) return
+    if (warden.bubbleTime > 0) {
+      warden.bubbleTime -= dt
+      if (warden.bubbleTime <= 0) {
+        warden.bubbleTime = 0
+        warden.bubbleText = ''
+        warden.bubbleSeq += 1
+      }
+    }
+    if (warden.bubbleText !== '') return
+    warden.bubbleGap -= dt
+    if (warden.bubbleGap > 0) return
+    const p = ctx.player
+    const d = p ? Math.hypot(p.x - warden.x, p.z - warden.z) : Infinity
+    if (d <= REFUGE.warden.bubbleDistance) {
+      warden.bubbleText = REFUGE.strings.wardenAsk
+      warden.bubbleTime = REFUGE.warden.bubbleSeconds
+      warden.bubbleSeq += 1
+    }
+    warden.bubbleGap = REFUGE.warden.bubbleGap
+  }
+
   // ---- logic tick (10 Hz) --------------------------------------------------
 
   function logicTick(dt, ctx) {
     // Re-plan budget: at most one BFS re-plan per 10 Hz logic tick, so six
     // NPCs never run their pathfinding in the same frame. Deferred NPCs keep
     // replanTimer at 0 and re-plan on the next tick (≤ 0.1 s later).
-    let replansLeft = 1
+    const budget = { left: 1 }
     for (const npc of npcs) {
       // timers that run regardless of state
       if (npc.bumpTimer > 0) npc.bumpTimer = Math.max(0, npc.bumpTimer - dt)
@@ -890,8 +1657,8 @@ export function createNpcSystem(map, opts = {}) {
           }
         }
         npc.replanTimer -= dt
-        if ((npc.replanTimer <= 0 || !npc.path) && replansLeft > 0) {
-          replansLeft -= 1
+        if ((npc.replanTimer <= 0 || !npc.path) && budget.left > 0) {
+          budget.left -= 1
           replan(npc, ctx)
         }
         continue
@@ -931,8 +1698,8 @@ export function createNpcSystem(map, opts = {}) {
               }
             }
           }
-        } else if (replansLeft > 0) {
-          replansLeft -= 1
+        } else if (budget.left > 0) {
+          budget.left -= 1
           replan(npc, ctx)
         }
         continue
@@ -944,8 +1711,8 @@ export function createNpcSystem(map, opts = {}) {
       }
       npc.replanTimer -= dt
       if (npc.replanTimer <= 0) {
-        if (replansLeft > 0) {
-          replansLeft -= 1
+        if (budget.left > 0) {
+          budget.left -= 1
           replan(npc, ctx)
         } else {
           npc.replanTimer = 0
@@ -957,20 +1724,23 @@ export function createNpcSystem(map, opts = {}) {
       if (!npc.path || npc.pathIndex >= npc.path.length) {
         if (npc.role === 'follower' && !npc.redirected && !npc.pendingRedirect) {
           if (npc.approachPending) enterMilling(npc, ctx)
-          else if (replansLeft > 0) {
-            replansLeft -= 1
+          else if (budget.left > 0) {
+            budget.left -= 1
             replan(npc, ctx)
           } else {
             npc.replanTimer = 0
           }
-        } else if (replansLeft > 0) {
-          replansLeft -= 1
+        } else if (budget.left > 0) {
+          budget.left -= 1
           replan(npc, ctx)
         } else {
           npc.replanTimer = 0
         }
       }
     }
+    // mechanics 4, part 2: the helper and the floor warden share the tick
+    tickHelper(dt, ctx, budget)
+    tickWarden(dt, ctx)
   }
 
   // ---- per-frame movement (interpolated) -----------------------------------
@@ -1097,6 +1867,7 @@ export function createNpcSystem(map, opts = {}) {
       guard += 1
     }
     for (const npc of npcs) moveNpc(npc, dt, ctx)
+    moveHelper(helper, dt, ctx)
   }
 
   /**
@@ -1147,18 +1918,46 @@ export function createNpcSystem(map, opts = {}) {
     return true
   }
 
+  /** Toggle guiding with H: starts when near a NEEDS HELP helper, releases when guided. */
+  function toggleHelper(px, pz, time = 0) {
+    if (!helper) return null
+    if (helper.state === 'guided') {
+      return releaseHelper(helper) ? 'released' : null
+    }
+    if (helper.state === 'needs-help') {
+      const d = Math.hypot(helper.x - px, helper.z - pz)
+      if (d <= REFUGE.helper.promptDistance && startGuiding(helper, time)) return 'started'
+    }
+    return null
+  }
+
+  /** Everyone the roll call accounts for: the coworkers plus the helper. */
+  function rollCallPeople() {
+    return helper ? [...npcs, helper] : npcs.slice()
+  }
+
   function reset() {
     logicAccum = 0
     for (const npc of npcs) resetNpcState(npc)
+    if (helper) resetNpcState(helper)
+    if (warden) {
+      warden.bubbleText = ''
+      warden.bubbleTime = 0
+      warden.bubbleGap = 0.4
+      warden.bubbleSeq = 0
+    }
   }
 
   function resetNpcState(npc) {
     const s = npc.spec
+    const isHelper = s.role === 'helper'
     npc.x = s.cx
     npc.z = s.cz
     npc.yaw = s.yaw
-    npc.state = 'working'
-    npc.teamState = 'working'
+    npc.state = isHelper ? 'needs-help' : 'working'
+    npc.teamState = isHelper ? 'help' : 'working'
+    npc.waiting = false
+    npc.atRefuge = false
     npc.reactionDelay = s.reactionDelay
     npc.reactionTimer = s.role === 'doubter' ? 0 : s.reactionDelay
     npc.pendingRedirect = false
@@ -1198,11 +1997,17 @@ export function createNpcSystem(map, opts = {}) {
 
   return {
     npcs,
+    helper,
+    refuge,
+    warden,
     update,
     shout,
     unalertedInRange,
     bump,
     reset,
+    helperPrompt,
+    toggleHelper,
+    rollCallPeople,
     inShoutRange: (px, pz, tx, tz) => inShoutRange(map, doors, px, pz, tx, tz),
     map,
     usualExit,
@@ -1222,8 +2027,10 @@ function createNpcState(spec) {
     x: spec.cx,
     z: spec.cz,
     yaw: spec.yaw,
-    state: 'working',
-    teamState: 'working',
+    state: spec.role === 'helper' ? 'needs-help' : 'working',
+    teamState: spec.role === 'helper' ? 'help' : 'working',
+    waiting: false,
+    atRefuge: false,
     reactionDelay: spec.reactionDelay,
     reactionTimer: spec.role === 'doubter' ? 0 : spec.reactionDelay,
     pendingRedirect: false,

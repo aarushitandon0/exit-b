@@ -66,6 +66,13 @@ export function createRunLog() {
     bumps: 0, // player–NPC touches that caused a bump slowdown
     npcStartMoveTimes: new Float32Array(NPC.count.max).fill(-1), // per NPC: round time they started moving (-1 = never)
     npcTotal: 0, // number of coworkers on the map this round (0 = none)
+    // helper + area of refuge + roll call (mechanics 4, part 2)
+    helperStartedAt: null, // round elapsed seconds when guiding the helper first started
+    helperGuidedSeconds: 0, // total seconds spent guiding the helper
+    helperShelteredAt: null, // round elapsed seconds when the helper became SHELTERED
+    rollCallSubmitted: false, // true once the roll call panel was submitted
+    rollCallCorrect: false, // final roll call submission was fully correct
+    rollCallAttempts: 0, // number of roll call submissions (1 or 2)
     // debrief replay timelines (mechanics 5): growth of fire and smoke
     fireCells: 0, // filled slots in fireCellX/Y/Time
     smokeCells: 0, // filled slots in smokeCellX/Y/Time
@@ -116,6 +123,12 @@ export function createRunLog() {
     events.bumps = 0
     events.npcStartMoveTimes.fill(-1)
     events.npcTotal = 0
+    events.helperStartedAt = null
+    events.helperGuidedSeconds = 0
+    events.helperShelteredAt = null
+    events.rollCallSubmitted = false
+    events.rollCallCorrect = false
+    events.rollCallAttempts = 0
     events.fireCells = 0
     events.smokeCells = 0
   }
@@ -205,6 +218,23 @@ export function createRunLog() {
     events.npcTotal = Math.max(0, n | 0)
   }
 
+  // Helper / refuge / roll call events (mechanics 4, part 2): one-shot writes
+  // and counters only, no allocation in the hot path.
+  const helperStarted = (time) => {
+    if (events.helperStartedAt === null) events.helperStartedAt = time
+  }
+  const helperGuided = (dt) => {
+    events.helperGuidedSeconds += dt
+  }
+  const helperSheltered = (time) => {
+    if (events.helperShelteredAt === null) events.helperShelteredAt = time
+  }
+  const rollCallSubmit = (correct) => {
+    events.rollCallSubmitted = true
+    events.rollCallCorrect = Boolean(correct)
+    events.rollCallAttempts += 1
+  }
+
   // Debrief replay timelines: rare one-shot writes into preallocated arrays,
   // no allocation in the hot path.
   const fireIgnited = (x, y, time) => {
@@ -288,6 +318,10 @@ export function createRunLog() {
     bump,
     npcStartedMoving,
     setNpcCount,
+    helperStarted,
+    helperGuided,
+    helperSheltered,
+    rollCallSubmit,
     fireIgnited,
     smokeReached,
     events,

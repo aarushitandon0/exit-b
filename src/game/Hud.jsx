@@ -340,14 +340,17 @@ export default function Hud({
   }, [])
 
   // ---- H toggles clean mode (only timer + breath) -------------------------
+  // While the helper can be helped / released, H belongs to the game (KeyH
+  // prompt), so clean mode leaves it alone.
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.code !== 'KeyH' || e.repeat) return
+      if (stateRef.current?.helperKeyActive) return
       setClean((v) => !v)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [stateRef])
 
   // ---- compass canvas backing resolution ----------------------------------
   useEffect(() => {

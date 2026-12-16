@@ -806,6 +806,136 @@ export const NPC = {
 }
 
 /**
+ * REFUGE — mechanics 4, part 2: the coworker who needs help (wheelchair),
+ * the area of refuge and the floor-warden roll call. Runtime-only and
+ * deterministic per map; nothing here is stored in map JSON.
+ *
+ * Quick answers:
+ *   Helper speed ............... REFUGE.helper.speedFactor (× NPC.speed)
+ *   Guiding distance ........... REFUGE.helper.guideDistance (cells ahead before "Wait for me!")
+ *   Refuge choice .............. REFUGE.choice (stairs cluster / exit lobby, away from fire)
+ *   Roll call text ............. REFUGE.strings.rollCall (title, options, thank, retry)
+ *   Helper smoke multiplier .... REFUGE.helper.smokeExposureMultiplier
+ *   Player slow while guiding .. REFUGE.helper.playerSlowFactor
+ */
+export const REFUGE = {
+  helper: {
+    minNpcs: 4, // no helper on maps with fewer coworkers than this
+    maxDistanceFromSeat: 14, // cells: prefer a start within about this distance of the seat
+    minExitDistance: 3, // cells: prefer a start away from exits
+    candidatePool: 4, // seeded pick from the top N scored cells (deterministic)
+    shirt: 0xa66a8a, // distinct muted shirt colour for the helper (not in NPC.shirts)
+    speedFactor: 0.5, // helper walk speed = NPC.speed × this (slow: wheelchair)
+    promptDistance: 1.6, // cells: [H] HELP COWORKER shows within this distance
+    followDistance: 1.8, // cells: helper stops about this far behind the player
+    guideDistance: 5, // cells: player farther ahead than this -> helper stops: "Wait for me!"
+    resumeDistance: 3.5, // cells: player back within this -> helper resumes following
+    playerSlowFactor: 0.88, // player walk speed multiplier while guiding the helper
+    smokeExposureMultiplier: 1.6, // helper exposure + smoke timer build this much faster
+    refugeRadius: 0.9, // cells: helper within this of the refuge centre has reached it
+    playerNearRefuge: 3, // cells: player must be within this of the refuge for SHELTERED
+    replanSeconds: 0.35, // seconds between follow path re-plans
+    bubbleSeconds: 3.2, // help line visible time
+    bubbleGap: 2.0, // pause before repeating the help line
+    waitBubbleSeconds: 1.6, // "Wait for me!" visible time
+    waitBubbleGap: 1.2, // pause before repeating "Wait for me!"
+  },
+
+  choice: {
+    stairsClusterRadius: 1, // Chebyshev radius around an S cell for the refuge cluster (1 = 8 neighbours)
+    stairsFallbackRadius: 2, // expand to this radius if the first cluster has no floor cell
+    exitLobbyRadius: 1, // Manhattan distance from a non-blocked exit cell for the lobby spot
+    awayFromFireWeight: 1, // score weight for distance from the fire start
+  },
+
+  warden: {
+    vestColor: 0xc8e63c, // hi-vis lime vest / torso colour
+    sideOffset: 1.15, // cells from the assembly point centre along the building edge
+    bubbleDistance: 9, // cells: warden says "Is everyone here?" within this distance
+    bubbleSeconds: 3.0, // how long the line stays up
+    bubbleGap: 2.2, // pause before repeating it
+  },
+
+  rollCall: {
+    maxAttempts: 2, // submit once, resubmit once
+    lineSeconds: 2.0, // seconds the warden's line stays up before the result screen
+    blockedExitRadius: 3.5, // cells from the blocked exit -> "THE BLOCKED EXIT"
+    refugeRadius: 1.5, // cells from the refuge -> "AREA OF REFUGE"
+    options: ['refuge', 'desk', 'blocked-exit', 'unknown'], // order shown in WHERE?
+  },
+
+  strings: {
+    promptHelp: 'HELP COWORKER', // [H] interaction prompt when near the helper
+    promptRelease: 'RELEASE COWORKER', // [H] prompt while guiding
+    helperHelp: "I can't take the stairs fast. Can you help?", // helper bubble, NEEDS HELP
+    waitForMe: 'Wait for me!', // helper bubble when the player gets too far ahead
+    sheltered: "I'll wait here. Tell them where I am.", // helper bubble, SHELTERED
+    wardenAsk: 'Is everyone here?', // floor warden bubble at the assembly point
+    wardenName: 'FLOOR WARDEN', // name shown in the bubble / debug
+    rollCall: {
+      kicker: 'EXIT B · FLOOR WARDEN',
+      title: 'WHO IS MISSING?',
+      subtitle: 'Tick every coworker who is not at the assembly point, then say where they were last.',
+      where: 'WHERE?',
+      options: {
+        refuge: 'AREA OF REFUGE',
+        desk: 'A DESK INSIDE',
+        'blocked-exit': 'THE BLOCKED EXIT',
+        unknown: "I DON'T KNOW",
+      },
+      submit: 'SUBMIT',
+      resubmit: 'SUBMIT AGAIN',
+      thank: "Thank you. I'll tell the fire service.",
+      retry: 'Are you sure? Check the list again.',
+      missingCount: (n) => `${n} unaccounted for`,
+    },
+  },
+
+  colors: {
+    sign: '#3DFF8F', // AREA OF REFUGE sign green
+    signBg: '#062416', // sign backing
+    signText: '#EAF3F8', // sign lettering
+    decal: '#3DFF8F', // floor square decal
+    rim: '#3DFF8F', // floor rim of light
+    minimapRefuge: '#3DFF8F', // shield glyph on the tactical minimap
+    minimapInk: '#0B0D10', // knocked-out mark inside the shield
+    panel: 'rgba(8, 12, 18, 0.94)', // roll call panel backing
+    backdrop: 'rgba(4, 6, 9, 0.78)', // roll call overlay dim
+    border: 'rgba(143, 179, 199, 0.32)', // 1 px steel panel line
+    steel: '#8FB3C7', // chrome text
+    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary text
+    steelFaint: 'rgba(143, 179, 199, 0.22)', // hairlines / option borders
+    green: '#3DFF8F', // correct / primary
+    greenBg: 'rgba(61, 255, 143, 0.08)',
+    greenBgHover: 'rgba(61, 255, 143, 0.16)',
+    amber: '#FFB020', // "Are you sure?" line
+    red: '#FF3B3B', // wrong answer accent
+    ink: '#0B0D10',
+  },
+
+  layout: {
+    panelWidth: 560, // px, max roll call panel width
+    panelPad: 24, // px
+    notch: 8, // px, clipped corner
+    bracket: 10, // px, corner bracket length
+    bracketInset: 6, // px
+    kickerSize: 10, // px
+    titleSize: 40, // px, WHO IS MISSING? (Barlow Condensed)
+    bodySize: 11, // px
+    smallSize: 9, // px
+    rowSize: 12, // px, coworker names
+    optionSize: 9, // px, WHERE? options
+    buttonSize: 11, // px
+    fadeIn: 0.35, // seconds
+  },
+
+  minimap: {
+    glyphSize: 1.0, // cells, shield glyph height
+    pulseHz: 0.8, // shield glow pulse cycles per second
+  },
+}
+
+/**
  * In-game HUD, tactical minimap, pause panel and low-breath vignette.
  * Colours are CSS strings because this layer is DOM, not Three.js. Sizes are
  * CSS pixels; `cells` means grid cells. The sims never read this block — it
@@ -921,6 +1051,7 @@ export const HUD = {
     { keys: ['F'], label: 'FEEL DOOR', enabled: true },
     { keys: ['E'], label: 'OPEN / CLOSE', enabled: true },
     { keys: ['Q'], label: 'SHOUT', enabled: true },
+    { keys: ['H'], label: 'HELP', enabled: true },
     { keys: ['TAB'], label: 'MAP', enabled: true },
     { keys: ['M'], label: 'MUTE', enabled: true },
     { keys: ['ESC'], label: 'PAUSE', enabled: true },
@@ -946,6 +1077,7 @@ export const HUD = {
       evacuating: 'EVACUATING',
       safe: 'SAFE',
       help: 'NEEDS HELP',
+      sheltered: 'SHELTERED',
       silent: 'NOT RESPONDING',
     },
     colors: {
@@ -954,6 +1086,7 @@ export const HUD = {
       evacuating: '#3DFF8F',
       safe: '#3DFF8F',
       help: '#FFB020',
+      sheltered: '#3DFF8F',
       silent: '#FF3B3B',
     },
     // Dev-only fake roster (shown by the DEV toggle, never in production).
@@ -2030,8 +2163,26 @@ export const DEBRIEF = {
           otherWay: 'You went the other way.',
           na: 'Your usual exit was not close to your desk.',
         },
+        helped: {
+          label: 'Helped the coworker who needed help and took them to the area of refuge',
+          why: 'People who cannot leave alone should wait in an area of refuge, and someone must tell responders where they are.',
+          done: 'You guided them to the area of refuge.',
+          missed: 'You did not get them to the area of refuge.',
+          na: 'No coworker needed help on this map.',
+        },
+        rollCall: {
+          label: 'Reported who was missing and where',
+          why: 'Responders risk their lives searching for anyone who is unaccounted for.',
+          done: 'You reported who was missing and where (100% correct).',
+          partial: (pct, earned, total) =>
+            `Roll call: ${pct}% correct (${earned} of ${total} answers).`,
+          missed: 'You did not report who was missing and where.',
+          na: 'No roll call was needed.',
+        },
       },
       npcLine: (safe, total) => `${safe} of ${total} coworkers reached safety`,
+      npcLineSheltered: (safe, total, sheltered) =>
+        `${safe} of ${total} coworkers reached safety, ${sheltered} sheltered`,
       npcDown: (n) => `${n} not responding`,
     },
 
@@ -2098,6 +2249,8 @@ export const DEBRIEF = {
         warned: 'WARNED OTHERS',
         assembly: 'REACHED ASSEMBLY, STAYED OUT',
         crowd: 'AVOIDED THE BLOCKED EXIT',
+        helped: 'HELPED THE COWORKER WHO NEEDED HELP',
+        rollCall: 'REPORTED WHO WAS MISSING AND WHERE',
       },
     },
   },
@@ -2455,8 +2608,8 @@ export const HOWTO = {
       { keys: ['F'], label: 'FEEL A DOOR' },
       { keys: ['E'], label: 'OPEN / CLOSE A DOOR · GRAB' },
       { keys: ['Q'], label: 'SHOUT "FIRE!"' },
+      { keys: ['H'], label: 'HELP COWORKER · CLEAN HUD' },
       { keys: ['TAB'], label: 'MAP' },
-      { keys: ['H'], label: 'CLEAN HUD' },
       { keys: ['G'], label: 'QUALITY' },
       { keys: ['M'], label: 'MUTE' },
       { keys: ['ESC'], label: 'PAUSE' },

@@ -21,8 +21,9 @@ import {
   findLookedLift,
   nearestLiftDistance,
 } from './liftBelongings.js'
-import { createNpcSystem } from './npc.js'
+import { createNpcSystem, evaluateRollCall, rollCallNeeded } from './npc.js'
 import { createNpcVisuals } from './npcVisuals.js'
+import { createRefugeVisuals } from './refugeVisuals.js'
 import { clearInteraction, setInteraction, setTeam } from './hudStore.js'
 import { findBestRoute } from './bestRoute.js'
 import { buildDebrief } from './debrief.js'
@@ -30,6 +31,7 @@ import { audio, panFor } from './audio.js'
 import Hud from './Hud.jsx'
 import { Briefing, ResultScreen } from './EndScreens.jsx'
 import Debrief from './Debrief.jsx'
+import RollCall from './RollCall.jsx'
 import HowToPlay from './HowToPlay.jsx'
 import { GameErrorCard, hasWebGL } from './ErrorBoundary.jsx'
 import {
@@ -49,6 +51,7 @@ import {
   OUTSIDE,
   PERF,
   PLAYER,
+  REFUGE,
   RESULT,
   ROUND,
   SMOKE_VIS,
@@ -110,6 +113,12 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
   const [debrief, setDebrief] = useState(null)
   const showDebriefRef = useRef(false)
   const lastResultRef = useRef(null)
+  // Floor-warden roll call (shown before the result screen on a win when at
+  // least one coworker is not SAFE).
+  const [rollCallState, setRollCallState] = useState(null)
+  const rollCallOpenRef = useRef(false)
+  const rollCallPeopleRef = useRef([])
+  const rollCallInfoRef = useRef({ applicable: false, submitted: false, correct: false, attempts: 0, partial: 0, earned: 0, total: 0 })
   // Audio mute state (mirrors audio.js; key M / the HUD speaker button toggle it)
   const [muted, setMuted] = useState(() => audio.isMuted())
   // HOW TO PLAY card: shown once before the first round, then from pause / ?
@@ -243,6 +252,7 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
     const outside = createOutsideVisuals(scene, map, { assembly, renderer, textures: world.textures })
     env.addFixtures(outside.fixtures)
     const outsideOpt = { margin: OUTSIDE.margin }
+    // (the area-of-refuge visuals are built below, once the refuge is chosen)
 
     // auto-furnisher props (blocked cells already applied to collision/BFS)
     const furnitureFx = buildFurniture(scene, map, furnish, world.textures)
@@ -362,7 +372,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
     const round = new Round()
     roundRef.current = round
 
-    // ---- mechanics 4: coworker NPCs (runtime only, never in map JSON) -----
+    // ---- mechanics 4: coworker NPCs + helper + warden + refuge -------------
+    // (runtime only, never in map JSON)
     const npcs = createNpcSystem(map, {
       blocked: furnish.blocked,
       usualExit,
@@ -376,12 +387,16 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         onDown: () => runLog.npcDown(),
         onStartMove: (npc, time) => runLog.npcStartedMoving(npc.index, time),
         onAlertedByShout: () => runLog.npcAlertedByShout(),
+        onHelperStart: (npc, time) => runLog.helperStarted(time),
+        onHelperSheltered: (npc, time) => runLog.helperSheltered(time),
       },
     })
+    const refugeVisuals = createRefugeVisuals(scene, map, npcs.refuge)
+    const peopleCount = npcs.npcs.length + (npcs.helper ? 1 : 0)
 
     // Debrief replay timelines: record each cell's first ignition / smoke
     // crossing time into the run recorder's preallocated arrays (no allocs).
-    runLog.setNpcCount(npcs.npcs.length)
+    runLog.setNpcCount(peopleCount)
     let loggedFireCount = 0
     const smokeSeen = new Uint8Array(map.width * map.height)
     const logSimTimeline = (time) => {
@@ -529,12 +544,24 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       lastTeamKey = ''
       setTeam([])
       runLog.reset()
-      runLog.setNpcCount(npcs.npcs.length)
+      runLog.setNpcCount(peopleCount)
       loggedFireCount = 0
       smokeSeen.fill(0)
       // every new round (first start, Restart, Play again, R) opens on the briefing
       resultActive = false
       lastResultRef.current = null
+      rollCallOpenRef.current = false
+      rollCallPeopleRef.current = []
+      rollCallInfoRef.current = {
+        applicable: false,
+        submitted: false,
+        correct: false,
+        attempts: 0,
+        partial: 0,
+        earned: 0,
+        total: 0,
+      }
+      setRollCallState(null)
       setResult(null)
       setShowDebriefBoth(false)
       setDebrief(null)
@@ -591,7 +618,12 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         runLog,
         bestRoute,
         hasBelongings: Boolean(furnish.belongings),
-        npcTotal: npcs.npcs.length,
+        npcTotal: peopleCount,
+        helper: {
+          present: Boolean(npcs.helper),
+          sheltered: npcs.helper?.state === 'sheltered',
+        },
+        rollCall: rollCallInfoRef.current,
       })
       const t2 = performance.now()
       data.astarMs = t1 - t0
@@ -631,6 +663,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       openDebrief,
       closeHowTo,
       openHowTo,
+      submitRollCall,
+      finishRollCall,
     }
 
     const onKeyDown = (e) => {
@@ -668,6 +702,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       // Esc here must never fall through and open the pause panel on top.
       // While the debrief is open: Esc / D = back to result, R / Enter = play again.
       if (resultActive) {
+        // roll call panel owns the screen until it finishes (form keys work)
+        if (rollCallOpenRef.current) return
         if (showDebriefRef.current) {
           if (e.code === 'Escape' || e.code === 'KeyD') {
             e.preventDefault()
@@ -802,6 +838,15 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
             if (behind) runLog.doorClosedBehind(round.elapsed)
           }
         }
+        return
+      }
+      if (e.code === 'KeyH') {
+        // HELP / RELEASE the coworker who needs help (H again releases)
+        e.preventDefault()
+        if (e.repeat) return
+        if (grabHold || liftFade) return
+        if (round.status !== 'playing') return
+        npcs.toggleHelper(player.x, player.z, round.elapsed)
         return
       }
       if (e.code === 'KeyQ') {
@@ -974,15 +1019,18 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       npcCtx.player = player
       npcCtx.time = round.elapsed
       npcs.update(dt, npcCtx)
+      // recorder: total seconds spent guiding the helper (sim time)
+      if (npcs.helper && npcs.helper.state === 'guided') runLog.helperGuided(dt)
     }
 
     // Team status list: only push to the HUD store when a name/state changes.
     const syncTeam = () => {
+      const roster = npcs.rollCallPeople()
       let key = ''
-      for (const npc of npcs.npcs) key += `${npc.index}:${npc.teamState}|`
+      for (const npc of roster) key += `${npc.index}:${npc.teamState}|`
       if (key === lastTeamKey) return
       lastTeamKey = key
-      setTeam(npcs.npcs.map((npc) => ({ id: npc.id, name: npc.name, state: npc.teamState })))
+      setTeam(roster.map((npc) => ({ id: npc.id, name: npc.name, state: npc.teamState })))
     }
 
     // One fast-forward chunk of the existing sims (belongings grab penalty):
@@ -1002,8 +1050,46 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       updateNpcs(chunk)
     }
 
-    // Round just ended: freeze the sims and raise the result overlay over the
-    // last frame (the HUD status line keeps its ESCAPED / FAILED text).
+    // Show the result overlay over the frozen last frame (after an optional
+    // roll call panel on a win with unaccounted-for coworkers).
+    const showResultScreen = (finalResult) => {
+      audioState.phase = 'result'
+      audio.playOutcome(finalResult.status === 'won')
+      setResult(finalResult)
+    }
+
+    // Roll call submit: score the selection against the people on the map.
+    // Called by the RollCall panel for attempt 1 and the optional resubmit.
+    function submitRollCall(selection) {
+      const people = rollCallPeopleRef.current
+      const result = evaluateRollCall(people, selection, {
+        map,
+        refuge: npcs.refuge,
+        blockedExit: usualExit,
+      })
+      const attempt = rollCallInfoRef.current.attempts + 1
+      const final = result.correct || attempt >= REFUGE.rollCall.maxAttempts
+      runLog.rollCallSubmit(result.correct)
+      rollCallInfoRef.current = {
+        applicable: true,
+        submitted: true,
+        correct: result.correct,
+        attempts: attempt,
+        partial: result.partial,
+        earned: result.earned,
+        total: result.total,
+      }
+      return { correct: result.correct, partial: result.partial, attempt, final }
+    }
+
+    function finishRollCall() {
+      rollCallOpenRef.current = false
+      setRollCallState(null)
+      if (lastResultRef.current) showResultScreen(lastResultRef.current)
+    }
+
+    // Round just ended: freeze the sims and raise the roll call panel (win
+    // with someone not SAFE) or the result overlay over the last frame.
     const raiseResult = () => {
       if (resultActive) return
       resultActive = true
@@ -1021,9 +1107,37 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
           runLog.events.secondsCrouchedInSmoke + runLog.events.secondsStandingInSmoke,
       }
       lastResultRef.current = finalResult
-      audioState.phase = 'result'
-      audio.playOutcome(finalResult.status === 'won')
-      setResult(finalResult)
+      const people = npcs.rollCallPeople()
+      const needRollCall =
+        finalResult.status === 'won' && rollCallNeeded(people)
+      if (needRollCall) {
+        rollCallOpenRef.current = true
+        rollCallPeopleRef.current = people
+        rollCallInfoRef.current = {
+          applicable: true,
+          submitted: false,
+          correct: false,
+          attempts: 0,
+          partial: 0,
+          earned: 0,
+          total: 0,
+        }
+        setRollCallState({
+          people: people.map((p) => ({ id: p.id, name: p.name, state: p.state })),
+        })
+        audioState.phase = 'result' // hold the mix quiet while the roll call is up
+        return
+      }
+      rollCallInfoRef.current = {
+        applicable: false,
+        submitted: false,
+        correct: false,
+        attempts: 0,
+        partial: 0,
+        earned: 0,
+        total: 0,
+      }
+      showResultScreen(finalResult)
     }
 
     const update = (dt) => {
@@ -1058,7 +1172,9 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         hud.liftWarning = false
         hud.grabReading = false
         hud.carrying = carrying
-        hud.npcs = npcs.npcs
+        hud.npcs = npcs.rollCallPeople()
+        hud.refuge = npcs.refuge
+        hud.helperKeyActive = false
         hud.shoutSeq = shoutSeq
         hud.shoutAt = shoutAt
         if (round.status !== 'playing') raiseResult()
@@ -1091,7 +1207,11 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       // Carrying the laptop and bag slows the walk by BELONGINGS.carrySpeedFactor.
       const carryScale = carrying ? BELONGINGS.carrySpeedFactor : 1
       const bumpScale = playerBumpTimer > 0 ? NPC.bump.playerSlowFactor : 1
-      const speedScale = (1 - crouchAmount * (1 - CROUCH.speedFactor)) * carryScale * bumpScale
+      // guiding the helper slows the player a little
+      const guideScale =
+        npcs.helper && npcs.helper.state === 'guided' ? REFUGE.helper.playerSlowFactor : 1
+      const speedScale =
+        (1 - crouchAmount * (1 - CROUCH.speedFactor)) * carryScale * bumpScale * guideScale
       const targetSpeed = forwardInput * PLAYER.speed * speedScale
       const rate = Math.abs(targetSpeed) > Math.abs(player.speed) ? PLAYER.accel : PLAYER.decel
       player.speed += (targetSpeed - player.speed) * (1 - Math.exp(-rate * dt))
@@ -1368,7 +1488,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       hud.liftWarning = false // updated below once the look-at check has run
       hud.grabReading = grabHold !== null
       hud.carrying = carrying
-      hud.npcs = npcs.npcs
+      hud.npcs = npcs.rollCallPeople()
+      hud.refuge = npcs.refuge
       hud.shoutSeq = shoutSeq
       hud.shoutAt = shoutAt
 
@@ -1496,10 +1617,27 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       }
       const shoutInfo =
         round.status === 'playing' && !grabHold ? npcs.unalertedInRange(player.x, player.z) : null
-      if (shoutInfo && shoutInfo.nearest < eDist) {
+      // [H] HELP / RELEASE COWORKER: helper in range (or guided); the nearest
+      // prompt wins, so a door or belongings target right in front still shows
+      const helperInfo =
+        round.status === 'playing' && !grabHold
+          ? npcs.helperPrompt(player.x, player.z)
+          : null
+      hudStateRef.current.helperKeyActive = Boolean(helperInfo)
+      prompt = ePrompt
+      let promptDist = ePrompt ? eDist : Infinity
+      if (shoutInfo && shoutInfo.nearest < promptDist) {
         prompt = { key: 'Q', label: NPC.strings.prompt }
-      } else {
-        prompt = ePrompt
+        promptDist = shoutInfo.nearest
+      }
+      if (helperInfo && helperInfo.distance < promptDist) {
+        prompt = {
+          key: 'H',
+          label:
+            helperInfo.kind === 'help'
+              ? REFUGE.strings.promptHelp
+              : REFUGE.strings.promptRelease,
+        }
       }
       if (prompt) promptKey = `${prompt.key}|${prompt.label}`
       if (promptKey !== lastPromptKey) {
@@ -1594,6 +1732,8 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
 
       // outdoor margin: exterior fire glow on the building, assembly ring pulse
       outside.update(dt, t, { burning: sim.burning, player, outdoorAmount })
+      // area of refuge: gentle pulse on the floor rim of light
+      refugeVisuals.update(t)
 
       // volumetric smoke: puffs (Medium/Low) or the density grid + lights (High)
       smokeVisuals.update(dt, t, camera, smoke, sim.burning, env.fixtures, fireLight)
@@ -1699,7 +1839,7 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
         setText(perfMsRef, perf.avgMs.toFixed(1))
         setText(perfCallsRef, String(perf.calls))
         setText(perfQualityRef, quality)
-        setText(perfNpcsRef, String(npcs.npcs.length))
+        setText(perfNpcsRef, String(peopleCount))
       }
       window.__exitbStats = {
         avgMs: perf.avgMs,
@@ -1727,6 +1867,7 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
       smokeVisuals.dispose()
       npcVisuals.dispose()
       outside.dispose()
+      refugeVisuals.dispose()
       setTeam([])
       window.__exitbNpcs = null
       window.__exitbPlayer = null
@@ -1871,6 +2012,13 @@ export default function Game({ map, onExit, onNextSeat, onAbout, onPlaySample })
           seatLabel={
             map.seatTotal > 1 ? EDITOR.seats.label(map.seatIndex, map.seatTotal) : null
           }
+        />
+      )}
+      {rollCallState && !result && (
+        <RollCall
+          people={rollCallState.people}
+          onSubmit={(selection) => actionsRef.current.submitRollCall?.(selection)}
+          onDone={() => actionsRef.current.finishRollCall?.()}
         />
       )}
       {result && !showDebrief && (
