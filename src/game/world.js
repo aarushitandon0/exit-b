@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { COLORS, DOORS, LIFT, LIGHT, LOOK, WALL_HEIGHT } from './constants.js'
+import { COLORS, DOORS, LIFT, LIGHT, LOOK, REALISM, WALL_HEIGHT } from './constants.js'
 import { createTextures, makePlanTexture } from './textures.js'
 
 const WALKABLE = new Set(['.', 'D', 'E', 'L', 'S'])
@@ -106,7 +106,11 @@ function nearestWallFaces(map, from, limit = 2) {
  * and the exit signs. Returns `usualExitMark` (blocked sign flicker handles)
  * and `env` (per-frame lighting/alarm/soot update).
  */
-export function buildWorld(scene, map, { usualExitId = null, renderer = null, textures = null } = {}) {
+export function buildWorld(
+  scene,
+  map,
+  { usualExitId = null, renderer = null, textures = null, realism = false } = {},
+) {
   const { width: W, height: H, cells } = map
   const S = LOOK.surfaces
   const tex = textures ?? createTextures(renderer)
@@ -447,7 +451,17 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
     const blocked = usualExitId !== null && exit.id === usualExitId
     const color = blocked ? COLORS.alarm : COLORS.exit
 
-    const signMat = new THREE.MeshBasicMaterial({ color, toneMapped: false, transparent: true })
+    // V1 realism: green running-man EXIT sign (red + X when blocked), emissive
+    // and brighter than its surroundings; off keeps the original plain sign.
+    const signMat = realism
+      ? new THREE.MeshBasicMaterial({
+          map: blocked ? tex.exitSignBlocked : tex.exitSign,
+          color: new THREE.Color().setScalar(REALISM.exitSign.brightness),
+          toneMapped: false,
+          transparent: true,
+          fog: false,
+        })
+      : new THREE.MeshBasicMaterial({ color, toneMapped: false, transparent: true })
     const sign = new THREE.Mesh(signGeo, signMat)
     sign.position.copy(pos)
     sign.rotation.y = rotY
@@ -946,11 +960,16 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
      * @param playerPos {x, z}
      * @param burningCells iterable of {x, y}
      * @param roundElapsed seconds into the round (drives the alarm arc)
+     * @param realismState optional V1 state { zoneOff: Float32Array } — normal
+     *        fixtures in a zone whose power has cut multiply their level by
+     *        zoneOff[zone] (1 = normal, 0 = off); emergency fixtures stay dim
      */
-    update(dt, t, playerPos, burningCells = [], roundElapsed = 0) {
+    update(dt, t, playerPos, burningCells = [], roundElapsed = 0, realismState = null) {
       const alarm = smoothstep(L.alarmDelay, L.alarmDelay + L.alarmRamp, roundElapsed)
       const strobe = 1 - alarm * L.strobeDepth * (0.5 + 0.5 * Math.sin(t * L.strobeHz * TAU))
       const burnList = burningCells.length ? burningCells : null
+      const zoneOff = realismState?.zoneOff ?? null
+      const E = REALISM.emergency
 
       // fixture brightness: calm → alarm flicker → cut out near fire
       let active = 0
@@ -959,6 +978,13 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
         if (f.street) {
           // outdoor street lamps (outsideVisuals.js) stay steady and never cut out
           f.level = f.base ?? 1
+          active++
+          continue
+        }
+        if (f.emergency) {
+          // V1 emergency wall light: small dim cool-white fixture that stays on
+          // when its zone's normal lights cut out (feeds the existing pool)
+          f.level = E.fixtureLevel
           active++
           continue
         }
@@ -982,7 +1008,12 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
         const wave = 0.5 + 0.5 * Math.sin(t * F.flickerHz * TAU + f.phase)
         const dropout = Math.sin(t * 17.3 + f.phase * 3.1) > 0.86 ? 0.25 : 1
         const flick = 1 - alarm * F.flickerDepth * (0.35 + 0.65 * wave) * dropout
-        const level = clamp01(f.base * f.cutout * flick * strobe * (1 - alarm * (1 - L.alarmFixtureScale)))
+        let level = clamp01(f.base * f.cutout * flick * strobe * (1 - alarm * (1 - L.alarmFixtureScale)))
+        // V1 emergency lighting: zone power cut (seeded delay, flicker, off)
+        if (zoneOff && f.zone !== undefined && f.zone >= 0) {
+          const off = zoneOff[f.zone]
+          if (off !== undefined && off < 1) level *= off
+        }
         f.level = level
         if (level > 0.02) active++
 
@@ -1038,6 +1069,11 @@ export function buildWorld(scene, map, { usualExitId = null, renderer = null, te
         if (f.street) {
           // street lamps keep their warm sodium colour, no alarm strobe
           light.color.setHex(f.color ?? 0xffffff)
+          continue
+        }
+        if (f.emergency) {
+          // emergency wall lights stay cool white
+          light.color.setHex(f.color ?? E.lightColor)
           continue
         }
         tmpColor.copy(white)

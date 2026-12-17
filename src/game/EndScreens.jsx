@@ -13,10 +13,10 @@ const briefingVars = {
   '--res-briefing-fade': `${RESULT.briefing.lineFade}s`,
   '--res-briefing-line-delay': `${RESULT.briefing.lineDelay}s`,
   '--res-briefing-floor-delay': `${RESULT.briefing.lineDelay + RESULT.briefing.floorDelay}s`,
-  '--res-line1-size': `${RESULT.layout.briefingLine1Size}px`,
-  '--res-line2-size': `${RESULT.layout.briefingLine2Size}px`,
-  '--res-floor-size': `${RESULT.layout.briefingFloorSize}px`,
-  '--res-hint-size': `${RESULT.layout.briefingHintSize}px`,
+  '--res-line1-size': `${RESULT.layout.briefingLine1Size}`,
+  '--res-line2-size': `${RESULT.layout.briefingLine2Size}`,
+  '--res-floor-size': `${RESULT.layout.briefingFloorSize}`,
+  '--res-hint-size': `${RESULT.layout.briefingHintSize}`,
 }
 
 const resultVars = {
@@ -46,12 +46,12 @@ const resultVars = {
   '--res-panel-pad': `${RESULT.layout.panelPad}px`,
   '--res-bracket': `${RESULT.layout.bracket}px`,
   '--res-bracket-inset': `${RESULT.layout.bracketInset}px`,
-  '--res-headline-size': `${RESULT.layout.headlineSize}px`,
-  '--res-reason-size': `${RESULT.layout.reasonSize}px`,
-  '--res-stat-label-size': `${RESULT.layout.statLabelSize}px`,
-  '--res-stat-value-size': `${RESULT.layout.statValueSize}px`,
-  '--res-button-size': `${RESULT.layout.buttonSize}px`,
-  '--res-key-size': `${RESULT.layout.keySize}px`,
+  '--res-headline-size': `${RESULT.layout.headlineSize}`,
+  '--res-reason-size': `${RESULT.layout.reasonSize}`,
+  '--res-stat-label-size': `${RESULT.layout.statLabelSize}`,
+  '--res-stat-value-size': `${RESULT.layout.statValueSize}`,
+  '--res-button-size': `${RESULT.layout.buttonSize}`,
+  '--res-key-size': `${RESULT.layout.keySize}`,
   '--res-fade-in': `${RESULT.motion.fadeIn}s`,
 }
 

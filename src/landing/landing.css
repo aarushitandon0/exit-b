@@ -39,10 +39,12 @@
   --fs-idea: clamp(18px, 2.25vw, 31px);
   --fs-beat: clamp(21px, 2.8vw, 43px);
   --fs-lead: clamp(15px, 1.75vw, 24px);
-  --fs-rule: clamp(29px, 3vw, 43px); /* rule card titles — was clamp(24px, 2.5vw, 36px), +20% */
-  --fs-reason: clamp(15.5px, 1.38vw, 19px); /* rule card body — was clamp(13px, 1.15vw, 16px), +20% */
-  --fs-deck-num: clamp(110px, 15.6vw, 252px); /* 01–05 deck numerals — was clamp(92px, 13vw, 210px), +20% */
-  --fs-deck-tab: 12px; /* deck tab pills — was 10px, +20% */
+  /* main.jsx exposes the game TYPE scale as --fs-rule on :root, so the card
+     title takes the larger of that token and this landing clamp. */
+  --fs-rule-card: max(var(--fs-rule, 0px), clamp(31px, 3.1vw, 46px));
+  --fs-reason: clamp(17px, 1.5vw, 22px); /* rule card body — at least 18 px at 1920 px */
+  --fs-deck-num: clamp(110px, 15.6vw, 252px); /* 01–13 deck numerals */
+  --fs-deck-tab: clamp(12px, 0.72vw, 14px); /* deck tab pills — at least 12 px */
   --fs-p3: clamp(20px, 3.05vw, 45px);
   --fs-final: clamp(23px, 3vw, 44px);
 
@@ -1532,10 +1534,10 @@ html.landing-active #root {
   display: flex;
   justify-content: space-between;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.18em;
-  color: var(--ink-dim);
+  color: #aeb5be;
 }
 
 .rule-card-head span:first-child {
@@ -1555,7 +1557,7 @@ html.landing-active #root {
   width: auto;
   height: 100%;
   max-width: 80%;
-  max-height: clamp(104px, 19vh, 170px);
+  max-height: clamp(80px, 13vh, 140px);
   overflow: visible;
 }
 
@@ -1609,7 +1611,7 @@ html.landing-active #root {
   margin: 0 0 8px;
   font-family: var(--font-sans);
   font-weight: 700;
-  font-size: var(--fs-rule);
+  font-size: var(--fs-rule-card);
   line-height: 1.02;
   letter-spacing: -0.03em;
   color: var(--ink-strong);
@@ -1621,8 +1623,8 @@ html.landing-active #root {
   font-family: var(--font-sans);
   font-weight: 500;
   font-size: var(--fs-reason);
-  line-height: 1.45;
-  color: var(--ink-dim);
+  line-height: 1.4;
+  color: #c6cbd2;
 }
 
 .deck-tabs {
@@ -1638,15 +1640,15 @@ html.landing-active #root {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 9px 14px;
+  padding: 8px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(201, 205, 211, 0.16);
-  background: rgba(20, 23, 27, 0.6);
-  color: var(--ink-dim);
+  border: 1px solid rgba(201, 205, 211, 0.24);
+  background: rgba(24, 27, 32, 0.78);
+  color: #bcc2ca;
   font-family: var(--font-mono);
   font-size: var(--fs-deck-tab);
   font-weight: 500;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   line-height: 1;
   text-transform: uppercase;
   white-space: nowrap;
@@ -1670,6 +1672,173 @@ html.landing-active #root {
 
 .deck-tab-short {
   display: none;
+}
+
+/* ---------------------------------------------------------------------------
+   4B — WHAT NOT TO DO (awareness block, text only)
+   --------------------------------------------------------------------------- */
+
+.awareness-section {
+  position: relative;
+  background: #0b0d10;
+  padding: clamp(48px, 7vh, 88px) var(--gutter);
+}
+
+.awareness-inner {
+  width: 100%;
+  max-width: var(--page-max);
+  margin: 0 auto;
+}
+
+.awareness-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  color: var(--warm-bright);
+}
+
+.awareness-kicker::before {
+  content: "";
+  width: 18px;
+  height: 1px;
+  flex: none;
+  background: var(--warm-bright);
+  opacity: 0.75;
+}
+
+.awareness-title {
+  margin: 10px 0 10px;
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: clamp(34px, 4.4vw, 68px);
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--ink-strong);
+}
+
+.awareness-lead {
+  margin: 0;
+  max-width: 720px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: clamp(17px, 1.5vw, 22px);
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.awareness-panel {
+  margin-top: clamp(20px, 3vh, 34px);
+  padding: clamp(18px, 2.4vw, 30px);
+  border-radius: clamp(16px, 1.7vw, 24px);
+  border: 1px solid rgba(217, 166, 120, 0.22);
+  background: linear-gradient(160deg, #1b1f24 0%, #111419 100%);
+  box-shadow: 0 34px 80px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+.awareness-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: clamp(14px, 2vh, 22px);
+}
+
+.awareness-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 205, 211, 0.24);
+  background: rgba(24, 27, 32, 0.78);
+  color: #bcc2ca;
+  font-family: var(--font-mono);
+  font-size: var(--fs-deck-tab);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease,
+    transform 0.2s var(--ease-out), box-shadow 0.2s ease;
+}
+
+.awareness-tab:hover {
+  color: var(--ink-strong);
+  border-color: rgba(201, 205, 211, 0.4);
+  transform: translateY(-1px);
+}
+
+.awareness-tab.is-active {
+  background: var(--red);
+  border-color: var(--red);
+  color: #0b0d10;
+  box-shadow: 0 0 26px rgba(255, 59, 59, 0.32);
+}
+
+.awareness-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+}
+
+.awareness-list[hidden] {
+  display: none;
+}
+
+.awareness-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(201, 205, 211, 0.12);
+  background: rgba(11, 13, 16, 0.5);
+}
+
+.awareness-tag {
+  flex: none;
+  margin-top: 2px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1;
+}
+
+.awareness-item.is-dont .awareness-tag {
+  color: #ffa3a3;
+  background: rgba(255, 59, 59, 0.14);
+  border: 1px solid rgba(255, 59, 59, 0.45);
+}
+
+.awareness-item.is-do .awareness-tag {
+  color: var(--green);
+  background: rgba(61, 255, 143, 0.1);
+  border: 1px solid rgba(61, 255, 143, 0.4);
+}
+
+.awareness-text {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: clamp(16px, 1.3vw, 20px);
+  line-height: 1.4;
+  color: #d5d9df;
+}
+
+@media (max-width: 760px) {
+  .awareness-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -2091,8 +2260,8 @@ html.landing-active #root {
     --chapter-top: 80px;
     --chapter-bottom: 16px;
     --nav-h: 42px;
-    --fs-deck-num: 70px; /* small-screen deck numerals (was 58px, +20%) */
-    --fs-deck-tab: 11.5px; /* small-screen tab pills (was 9.5px, +20%) */
+    --fs-deck-num: 70px; /* small-screen deck numerals */
+    --fs-deck-tab: 12px; /* small-screen tab pills — never under 12 px */
   }
 
   .site-nav-wrap {

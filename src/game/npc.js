@@ -437,7 +437,7 @@ export function placeHelper(map, opts = {}) {
  * Returns { x, y, cx, cz, kind, room, exitId, stairs, fireDistance } or null.
  */
 export function chooseRefuge(map, opts = {}) {
-  const { blocked = null } = opts
+  const { blocked = null, wheelchair = true } = opts
   const seat = opts.seat ?? map.youAreHere ?? seatsOf(map)[0] ?? null
   const start = opts.helperStart ?? seat
   const usualExit = opts.usualExit ?? null
@@ -447,6 +447,31 @@ export function chooseRefuge(map, opts = {}) {
   const C = REFUGE.choice
   const { rooms, roomOf } = detectRooms(map)
   const seatRoom = seat && inBounds(map, seat.x, seat.y) ? roomOf[idx(map, seat.x, seat.y)] : -1
+
+  // A wheelchair user cannot use stairs or lifts: the refuge must be reachable
+  // from the helper's start over floor / door / exit cells only.
+  let wheelReach = null
+  if (wheelchair && start) {
+    wheelReach = new Uint8Array(W * H)
+    if (inBounds(map, start.x, start.y)) {
+      const q = [[start.x, start.y]]
+      wheelReach[start.y * W + start.x] = 1
+      for (let head = 0; head < q.length; head++) {
+        const [cx, cy] = q[head]
+        for (const [dx, dy] of DIRS4) {
+          const nx = cx + dx
+          const ny = cy + dy
+          if (!inBounds(map, nx, ny)) continue
+          const ch = cells[ny][nx]
+          if (ch !== '.' && ch !== 'D' && ch !== 'E') continue
+          const ni = ny * W + nx
+          if (wheelReach[ni] || (blocked && blocked[ni])) continue
+          wheelReach[ni] = 1
+          q.push([nx, ny])
+        }
+      }
+    }
+  }
 
   // fire start: walkable neighbours of the usual (blocked) exit, like fire.js
   const fireCells = []
@@ -476,6 +501,7 @@ export function chooseRefuge(map, opts = {}) {
     const i = y * W + x
     if (blocked && blocked[i]) return false
     if (reach && !reach[i]) return false
+    if (wheelReach && !wheelReach[i]) return false
     if (seat && x === seat.x && y === seat.y) return false
     return true
   }
@@ -764,8 +790,9 @@ export function teamStateOf(state) {
     case 'safe':
       return 'safe'
     case 'needs-help':
-    case 'guided':
       return 'help'
+    case 'guided':
+      return 'following'
     case 'sheltered':
       return 'sheltered'
     case 'down':
@@ -794,6 +821,7 @@ export function createNpcSystem(map, opts = {}) {
     belongings = null,
     seed = NPC.seed,
     margin = OUTSIDE.margin,
+    helperCanWalk = REFUGE.helper.canWalk,
     hooks = {},
   } = opts
   const W = map.width
@@ -804,6 +832,8 @@ export function createNpcSystem(map, opts = {}) {
   const npcs = specs.map((spec) => createNpcState(spec))
   const byIndex = npcs
   const outsideOpt = { margin }
+  // wheelchair users never route through stairs ('S') or lifts ('L')
+  const HELPER_RESTRICT = { wheelchair: true }
 
   // ---- mechanics 4, part 2: helper, area of refuge and floor warden -------
   const helperSpec = placeHelper(map, {
@@ -813,12 +843,14 @@ export function createNpcSystem(map, opts = {}) {
     occupied: specs,
     seed,
   })
+  if (helperSpec) helperSpec.canWalk = Boolean(helperCanWalk)
   const helper = helperSpec ? createNpcState(helperSpec) : null
   const refuge = chooseRefuge(map, {
     blocked,
     seat: opts.seat,
     helperStart: helperSpec ? { x: helperSpec.x, y: helperSpec.y } : opts.seat,
     usualExit,
+    wheelchair: !helperCanWalk,
   })
   const warden = assembly
     ? {
@@ -871,12 +903,17 @@ export function createNpcSystem(map, opts = {}) {
   const hotDoor = (door) =>
     door.state === 'closed' && (door.hot || door.temperature >= DOORS.hot.hotThreshold)
 
-  /** Can an NPC stand on / pass through cell (x, y)? mode: 'inside' | 'outside'. */
-  function cellOpen(x, y, allowSmoke, mode, ctx) {
+  /**
+   * Can an NPC stand on / pass through cell (x, y)? mode: 'inside' | 'outside'.
+   * `restrict` (optional): { wheelchair: true } excludes lifts ('L') and
+   * stairs ('S') — a wheelchair user never uses either.
+   */
+  function cellOpen(x, y, allowSmoke, mode, ctx, restrict = null) {
     if (x >= 0 && y >= 0 && x < W && y < H) {
       const ch = cells[y][x]
       if (mode === 'outside' && ch !== 'E') return false
       if (!WALKABLE.has(ch)) return false
+      if (restrict && restrict.wheelchair && (ch === 'L' || ch === 'S')) return false
       const i = y * W + x
       if (blocked && blocked[i]) return false
       if (ch === 'D' && doors) {
@@ -894,7 +931,7 @@ export function createNpcSystem(map, opts = {}) {
   }
 
   /** BFS from (sx, sy) filling bfsDist / bfsPrev. Returns the number reached. */
-  function bfs(sx, sy, allowSmoke, mode, ctx) {
+  function bfs(sx, sy, allowSmoke, mode, ctx, restrict = null) {
     bfsDist.fill(-1)
     if (!gIn(sx, sy)) return 0
     const start = gi(sx, sy)
@@ -915,7 +952,7 @@ export function createNpcSystem(map, opts = {}) {
         if (!gIn(nx, ny)) continue
         const ni = gi(nx, ny)
         if (bfsDist[ni] !== -1) continue
-        if (!cellOpen(nx, ny, allowSmoke, mode, ctx)) continue
+        if (!cellOpen(nx, ny, allowSmoke, mode, ctx, restrict)) continue
         bfsDist[ni] = d + 1
         bfsPrev[ni] = cur
         bfsQueue[tail++] = ni
@@ -937,10 +974,10 @@ export function createNpcSystem(map, opts = {}) {
   }
 
   /** Two-tier path to a goal cell: avoid smoke first, allow it if no alternative. */
-  function pathToCell(sx, sy, tx, ty, mode, ctx) {
+  function pathToCell(sx, sy, tx, ty, mode, ctx, restrict = null) {
     if (!gIn(tx, ty)) return null
     for (let tier = 0; tier < 2; tier++) {
-      bfs(sx, sy, tier === 1, mode, ctx)
+      bfs(sx, sy, tier === 1, mode, ctx, restrict)
       const g = gi(tx, ty)
       if (bfsDist[g] >= 0) return reconstruct(g)
     }
@@ -948,28 +985,34 @@ export function createNpcSystem(map, opts = {}) {
   }
 
   /** Path to the assembly point over outdoor cells (plus exit cells) only. */
-  function pathToAssembly(npc, ctx) {
+  function pathToAssembly(npc, ctx, restrict = null) {
     if (!assembly) return null
     const sx = Math.floor(npc.x)
     const sy = Math.floor(npc.z)
     const tx = Math.floor(assembly.worldX)
     const ty = Math.floor(assembly.worldZ)
-    return pathToCell(sx, sy, tx, ty, 'outside', ctx)
+    return pathToCell(sx, sy, tx, ty, 'outside', ctx, restrict)
   }
 
   /**
    * Nearest open exit by safe path (excluding the blocked usual exit).
+   * Hysteresis: the exit the NPC is already heading for is kept unless another
+   * reachable exit is at least NPC.path.exitSwitchMargin cells closer, so
+   * people between two equally good exits never flip-flop between them.
    * Returns { exit, path } or null when no exit is reachable.
    */
-  function nearestSafeExit(npc, ctx) {
+  function nearestSafeExit(npc, ctx, restrict = null) {
     const exits = (map.exits ?? []).filter((e) => !usualExit || e.id !== usualExit.id)
     if (exits.length === 0) return null
     const sx = Math.floor(npc.x)
     const sy = Math.floor(npc.z)
+    const margin = NPC.path.exitSwitchMargin ?? 0
     for (let tier = 0; tier < 2; tier++) {
-      bfs(sx, sy, tier === 1, 'inside', ctx)
+      bfs(sx, sy, tier === 1, 'inside', ctx, restrict)
       let best = null
       let bestD = Infinity
+      let current = null
+      let currentD = Infinity
       for (const ex of exits) {
         const d = bfsDist[gi(ex.x, ex.y)]
         if (d < 0) continue
@@ -977,6 +1020,13 @@ export function createNpcSystem(map, opts = {}) {
           bestD = d
           best = ex
         }
+        if (npc.targetExit && ex.id === npc.targetExit.id) {
+          current = ex
+          currentD = d
+        }
+      }
+      if (current && currentD <= bestD + margin) {
+        return { exit: current, path: reconstruct(gi(current.x, current.y)) }
       }
       if (best) return { exit: best, path: reconstruct(gi(best.x, best.y)) }
     }
@@ -1241,24 +1291,39 @@ export function createNpcSystem(map, opts = {}) {
     return null
   }
 
+  /**
+   * Plan the guided helper's next path. While guided the helper heads for the
+   * area of refuge once the player is leading toward it (the player is near
+   * the refuge, or closer to it than the helper is); otherwise it follows the
+   * player's trail so the player can lead the way. A wheelchair helper never
+   * routes through stairs or lifts.
+   */
   function planHelperFollow(h, ctx) {
     const p = ctx.player
     if (!p) return
+    const restrict = h.canWalk ? null : HELPER_RESTRICT
     const sx = Math.floor(h.x)
     const sy = Math.floor(h.z)
-    const nearRefuge =
-      refuge && Math.hypot(p.x - refuge.cx, p.z - refuge.cz) <= REFUGE.helper.playerNearRefuge
-    const tx = nearRefuge ? refuge.x : Math.floor(p.x)
-    const ty = nearRefuge ? refuge.y : Math.floor(p.z)
+    const playerRefugeD = refuge ? Math.hypot(p.x - refuge.cx, p.z - refuge.cz) : Infinity
+    const headToRefuge =
+      refuge && !h.canWalk && playerRefugeD <= REFUGE.helper.playerNearRefuge
     let path = null
-    if (inBounds(map, tx, ty) && WALKABLE.has(cells[ty][tx])) {
-      path = pathToCell(sx, sy, tx, ty, 'inside', ctx)
+    if (headToRefuge) {
+      // the player has reached the refuge area: head for the refuge spot
+      path = pathToCell(sx, sy, refuge.x, refuge.y, 'inside', ctx, restrict)
+    }
+    if (!path) {
+      const tx = Math.floor(p.x)
+      const ty = Math.floor(p.z)
+      if (inBounds(map, tx, ty) && WALKABLE.has(cells[ty][tx])) {
+        path = pathToCell(sx, sy, tx, ty, 'inside', ctx, restrict)
+      }
     }
     if (!path) {
       // player is out of the building (or unreachable): walk to the closest
       // reachable inside cell instead and wait there
       for (let tier = 0; tier < 2 && !path; tier++) {
-        bfs(sx, sy, tier === 1, 'inside', ctx)
+        bfs(sx, sy, tier === 1, 'inside', ctx, restrict)
         let bestGi = -1
         let bestD = Infinity
         for (let i = 0; i < total; i++) {
@@ -1310,7 +1375,7 @@ export function createNpcSystem(map, opts = {}) {
       }
       return
     }
-    if (h.state === 'down') return
+    if (h.state === 'down' || h.state === 'safe') return
 
     // ---- standing in fire: collapsed in fire → NOT RESPONDING ------------
     if (ctx.fire) {
@@ -1362,6 +1427,41 @@ export function createNpcSystem(map, opts = {}) {
 
     const p = ctx.player
     if (!p) return
+
+    // ---- walking helper (not in this game's wheelchair helper, but kept
+    // honest): leave by the nearest safe exit, then head to the assembly
+    // point and become SAFE ------------------------------------------------
+    if (h.canWalk && assembly) {
+      const cx = Math.floor(h.x)
+      const cy = Math.floor(h.z)
+      if (!h.exited && inBounds(map, cx, cy) && cells[cy][cx] === 'E') {
+        h.exited = true
+        h.path = null
+        h.pathIndex = 0
+        h.replanTimer = 0
+      }
+      if (h.exited) {
+        const adx = h.x - assembly.worldX
+        const adz = h.z - assembly.worldZ
+        if (adx * adx + adz * adz <= NPC.assembly.standRadius * NPC.assembly.standRadius) {
+          becomeSafe(h)
+          return
+        }
+      }
+      h.replanTimer -= dt
+      if ((h.replanTimer <= 0 || !h.path) && budget.left > 0) {
+        budget.left -= 1
+        if (h.exited) {
+          setPath(h, pathToAssembly(h, ctx))
+        } else {
+          const found = nearestSafeExit(h, ctx)
+          setPath(h, found ? found.path : null)
+        }
+        h.replanTimer = REFUGE.helper.replanSeconds
+      }
+      return
+    }
+
     const d = Math.hypot(p.x - h.x, p.z - h.z)
 
     // player too far ahead: stop and wait ("Wait for me!")
@@ -1407,7 +1507,8 @@ export function createNpcSystem(map, opts = {}) {
     }
     h.atRefuge = false
 
-    // a step or two behind the player: stop until they move on
+    // a step or two behind the player: rest until they move on (the next
+    // logic tick picks the walk up again as soon as the gap grows)
     if (!playerNearRefuge && d <= REFUGE.helper.followDistance) {
       h.moving = false
       h.path = null
@@ -1416,8 +1517,12 @@ export function createNpcSystem(map, opts = {}) {
       return
     }
 
+    // the helper keeps its own replan budget (it is one BFS at most per 10 Hz
+    // tick while guided) so it never starves behind six coworkers; a finished
+    // path re-plans on the very next tick instead of waiting out the timer
+    if (!h.path || h.pathIndex >= h.path.length) h.replanTimer = Math.min(h.replanTimer, 0)
     h.replanTimer -= dt
-    if ((h.replanTimer <= 0 || !h.path) && budget.left > 0) {
+    if (h.replanTimer <= 0 && budget.left > 0) {
       budget.left -= 1
       planHelperFollow(h, ctx)
       h.replanTimer = REFUGE.helper.replanSeconds
@@ -1541,6 +1646,7 @@ export function createNpcSystem(map, opts = {}) {
     // NPCs never run their pathfinding in the same frame. Deferred NPCs keep
     // replanTimer at 0 and re-plan on the next tick (≤ 0.1 s later).
     const budget = { left: 1 }
+    helperBudget.left = 0
     for (const npc of npcs) {
       // timers that run regardless of state
       if (npc.bumpTimer > 0) npc.bumpTimer = Math.max(0, npc.bumpTimer - dt)
@@ -1665,6 +1771,33 @@ export function createNpcSystem(map, opts = {}) {
       }
 
       // ---- inside, evacuating ----------------------------------------------
+      // Habit-breaking for crowd-followers: the usual exit is where the fire
+      // starts, so a follower who reaches smoke or flames on the way there (or
+      // while hesitating at the blockage) gives up on it within about a second
+      // and leaves by a safe exit. Without this they walk into the smoke and
+      // circle at the burning exit until they drop.
+      if (npc.role === 'follower' && !npc.redirected && !npc.pendingRedirect) {
+        // smoke at the follower's own cell (or at head height) counts as
+        // "this exit is on fire" — the habit breaks after about a second
+        const hx = Math.floor(npc.x)
+        const hy = Math.floor(npc.z)
+        const thick =
+          ctx.smoke && ctx.smoke.concentrationAt
+            ? ctx.smoke.concentrationAt(hx, hy) > NPC.path.smokeAvoidThreshold
+            : false
+        if (npc.inSmoke || thick) npc.millSmokeTime += dt
+        else npc.millSmokeTime = Math.max(0, npc.millSmokeTime - dt * 0.5)
+        if (npc.millSmokeTime >= NPC.follower.smokeRedirectSeconds) {
+          npc.redirected = true
+          npc.milling = false
+          npc.approachPending = false
+          npc.millSmokeTime = 0
+          npc.replanTimer = 0
+          const lines = NPC.strings.evacuate
+          say(npc, lines[npc.index % lines.length], NPC.bubble.evacSeconds)
+        }
+      }
+
       if (npc.milling) {
         npc.millTimer += dt
         if (npc.bubbleText === '') {
@@ -1681,6 +1814,7 @@ export function createNpcSystem(map, opts = {}) {
             // long timeout: give up on the blocked exit and leave by a safe one
             npc.redirected = true
             npc.milling = false
+            npc.millSmokeTime = 0
             npc.replanTimer = 0
             const lines = NPC.strings.evacuate
             say(npc, lines[npc.index % lines.length], NPC.bubble.evacSeconds)
@@ -1738,8 +1872,10 @@ export function createNpcSystem(map, opts = {}) {
         }
       }
     }
-    // mechanics 4, part 2: the helper and the floor warden share the tick
-    tickHelper(dt, ctx, budget)
+    // mechanics 4, part 2: the helper has its own single-replan budget; the
+    // floor warden just idles at the assembly point
+    helperBudget.left = 1
+    tickHelper(dt, ctx, helperBudget)
     tickWarden(dt, ctx)
   }
 
@@ -1856,6 +1992,7 @@ export function createNpcSystem(map, opts = {}) {
   // ---- public API ----------------------------------------------------------
 
   let logicAccum = 0
+  const helperBudget = { left: 0 }
 
   function update(dt, ctx) {
     if (dt <= 0) return
@@ -1970,6 +2107,7 @@ export function createNpcSystem(map, opts = {}) {
     npc.millX = s.cx
     npc.millZ = s.cz
     npc.millTimer = 0
+    npc.millSmokeTime = 0
     npc.retryTimer = 0
     npc.habitIndex = 0
     npc.replanTimer = 0
@@ -2022,6 +2160,7 @@ function createNpcState(spec) {
     name: spec.name,
     shirt: spec.shirt,
     role: spec.role,
+    canWalk: Boolean(spec.canWalk), // walking helper (false = wheelchair user)
     radius: NPC.radius,
     spec,
     x: spec.cx,
@@ -2043,6 +2182,7 @@ function createNpcState(spec) {
     millX: spec.cx,
     millZ: spec.cz,
     millTimer: 0,
+    millSmokeTime: 0,
     retryTimer: 0,
     habitIndex: 0,
     replanTimer: 0,

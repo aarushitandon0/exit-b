@@ -8,6 +8,8 @@ import office1 from '../maps/office1.json'
 import SamplePicker from '../maps/SamplePicker.jsx'
 import AttractScene from './AttractScene.jsx'
 import { CorridorCard, PlanCard, RulePictogram, TraceCard } from './StoryArt.jsx'
+import { AWARENESS } from '../data/awareness.js'
+import { RULES } from '../data/rules.js'
 import {
   BUILT_LINE,
   CHAPTERS,
@@ -19,7 +21,6 @@ import {
   P2C,
   P2D,
   P3_SEGMENTS,
-  RULES,
 } from './storyConfig.js'
 import './landing.css'
 
@@ -267,6 +268,7 @@ export default function Landing({
   )
   const [menuOpen, setMenuOpen] = useState(false)
   const [activeRule, setActiveRule] = useState(0)
+  const [awarenessTab, setAwarenessTab] = useState(0)
   const [inIntro, setInIntro] = useState(true)
 
   const rootRef = useRef(null)
@@ -995,7 +997,7 @@ export default function Landing({
               <div className="deck-numerals" aria-hidden="true">
                 {RULES.map((rule, i) => (
                   <span
-                    key={rule.name}
+                    key={rule.id}
                     className={`deck-numeral${activeRule === i ? ' is-active' : ''}`}
                   >
                     {String(i + 1).padStart(2, '0')}
@@ -1006,7 +1008,7 @@ export default function Landing({
               <div className="deck" ref={deckRef}>
                 {RULES.map((rule, i) => (
                   <article
-                    key={rule.name}
+                    key={rule.id}
                     id={`rule-panel-${i}`}
                     className={`rule-card${activeRule === i ? ' is-active' : ''}`}
                     role="tabpanel"
@@ -1019,11 +1021,11 @@ export default function Landing({
                       </span>
                     </div>
                     <div className="rule-pictogram">
-                      <RulePictogram index={i} />
+                      <RulePictogram icon={rule.icon} />
                     </div>
                     <div className="rule-card-body">
-                      <h3 className="rule-name">{rule.name}</h3>
-                      <p className="rule-reason">{rule.reason}</p>
+                      <h3 className="rule-name">{rule.title}</h3>
+                      <p className="rule-reason">{rule.why}</p>
                     </div>
                   </article>
                 ))}
@@ -1038,7 +1040,7 @@ export default function Landing({
             >
               {RULES.map((rule, i) => (
                 <button
-                  key={rule.name}
+                  key={rule.id}
                   ref={(el) => {
                     tabRefs.current[i] = el
                   }}
@@ -1048,12 +1050,70 @@ export default function Landing({
                   aria-selected={activeRule === i}
                   aria-controls={`rule-panel-${i}`}
                   tabIndex={activeRule === i ? 0 : -1}
+                  title={rule.title}
+                  aria-label={`Rule ${i + 1}: ${rule.title}`}
                   className={`deck-tab${activeRule === i ? ' is-active' : ''}`}
                   onClick={() => goToRule(i)}
                 >
-                  <span className="deck-tab-long">{rule.name}</span>
-                  <span className="deck-tab-short">{rule.short}</span>
+                  <span className="deck-tab-label">{rule.short}</span>
                 </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================ */}
+        {/* 4B — WHAT NOT TO DO (awareness block, text only)                 */}
+        {/* ================================================================ */}
+        <section className="awareness-section" id="awareness" aria-labelledby="awareness-title">
+          <div className="awareness-inner">
+            <div className="awareness-head">
+              <span className="awareness-kicker">{AWARENESS.kicker}</span>
+              <h2 className="awareness-title" id="awareness-title">
+                {AWARENESS.title}
+              </h2>
+              <p className="awareness-lead">{AWARENESS.lead}</p>
+            </div>
+
+            <div className="awareness-panel">
+              <div
+                className="awareness-tabs"
+                role="tablist"
+                aria-label="What not to do, by place"
+              >
+                {AWARENESS.tabs.map((tab, i) => (
+                  <button
+                    key={tab.id}
+                    id={`awareness-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={awarenessTab === i}
+                    aria-controls={`awareness-panel-${tab.id}`}
+                    tabIndex={awarenessTab === i ? 0 : -1}
+                    className={`awareness-tab${awarenessTab === i ? ' is-active' : ''}`}
+                    onClick={() => setAwarenessTab(i)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {AWARENESS.tabs.map((tab, i) => (
+                <ul
+                  key={tab.id}
+                  id={`awareness-panel-${tab.id}`}
+                  role="tabpanel"
+                  aria-labelledby={`awareness-tab-${tab.id}`}
+                  hidden={awarenessTab !== i}
+                  className="awareness-list"
+                >
+                  {tab.items.map((item) => (
+                    <li key={item.text} className={`awareness-item is-${item.kind}`}>
+                      <span className="awareness-tag">{item.kind === 'do' ? 'DO' : 'DON’T'}</span>
+                      <span className="awareness-text">{item.text}</span>
+                    </li>
+                  ))}
+                </ul>
               ))}
             </div>
           </div>

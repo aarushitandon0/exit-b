@@ -297,7 +297,7 @@ test('helper stays put without help, shows the help line, and never evacuates al
   assert.equal(helper.state, 'needs-help')
   assert.equal(helper.teamState, 'help')
   assert.equal(teamStateOf('needs-help'), 'help')
-  assert.equal(teamStateOf('guided'), 'help')
+  assert.equal(teamStateOf('guided'), 'following') // team list: FOLLOWING YOU
   assert.equal(teamStateOf('sheltered'), 'sheltered')
   const start = [helper.x, helper.z]
   const ctx = makeCtx({ fire: fakeFire(), doors, px: 2.5, pz: 7.5 })

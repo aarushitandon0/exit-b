@@ -3,7 +3,7 @@
 // waits on the network; the CC0 JPG in public/textures swaps in when loaded.
 
 import * as THREE from 'three'
-import { LOOK } from './constants.js'
+import { LOOK, REALISM } from './constants.js'
 
 function rng(seed) {
   let s = seed >>> 0
@@ -441,6 +441,72 @@ function makeMetalTexture() {
   })
 }
 
+// ---- exit sign with running man (V1 realism) --------------------------------
+
+/** Green (or red, for the blocked exit) EXIT sign: original running man + arrow. */
+function makeExitSignTexture(blocked = false) {
+  const C = REALISM.exitSign.colors
+  return canvasTexture(
+    512,
+    192,
+    (ctx, w, h) => {
+      ctx.fillStyle = blocked ? C.fieldBlocked : C.field
+      ctx.fillRect(0, 0, w, h)
+      // inner border
+      ctx.strokeStyle = C.ink
+      ctx.globalAlpha = 0.85
+      ctx.lineWidth = 6
+      ctx.strokeRect(10, 10, w - 20, h - 20)
+      ctx.globalAlpha = 1
+      // original running-man pictogram (heading right through a doorway)
+      ctx.strokeStyle = C.ink
+      ctx.fillStyle = C.ink
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      // doorway outline
+      ctx.lineWidth = 9
+      ctx.strokeRect(30, 34, 62, 124)
+      // head
+      ctx.beginPath()
+      ctx.arc(176, 46, 15, 0, Math.PI * 2)
+      ctx.fill()
+      // torso + limbs
+      ctx.lineWidth = 16
+      ctx.beginPath()
+      ctx.moveTo(168, 66)
+      ctx.lineTo(146, 108)
+      ctx.moveTo(164, 76)
+      ctx.lineTo(200, 88)
+      ctx.lineTo(222, 72)
+      ctx.moveTo(158, 80)
+      ctx.lineTo(124, 92)
+      ctx.lineTo(104, 78)
+      ctx.moveTo(148, 106)
+      ctx.lineTo(186, 128)
+      ctx.lineTo(214, 152)
+      ctx.moveTo(146, 106)
+      ctx.lineTo(114, 132)
+      ctx.lineTo(88, 154)
+      ctx.stroke()
+      // EXIT lettering
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '700 86px "Barlow Condensed", "Inter Tight", Arial, sans-serif'
+      ctx.fillText('EXIT', 366, 84)
+      // arrow pointing right
+      ctx.lineWidth = 14
+      ctx.beginPath()
+      ctx.moveTo(300, 146)
+      ctx.lineTo(438, 146)
+      ctx.moveTo(404, 122)
+      ctx.lineTo(440, 146)
+      ctx.lineTo(404, 170)
+      ctx.stroke()
+    },
+    { repeat: false },
+  )
+}
+
 // ---- belongings glow halo (mechanics 3) ------------------------------------
 
 /** Soft radial warm-white halo for the belongings floor glow. */
@@ -671,6 +737,8 @@ export function createTextures(renderer) {
     keepRight: makeKeepRightTexture(),
     liftIndicator: makeLiftIndicatorTexture(),
     glowHalo: makeGlowTexture(),
+    exitSign: makeExitSignTexture(false),
+    exitSignBlocked: makeExitSignTexture(true),
   }
 }
 

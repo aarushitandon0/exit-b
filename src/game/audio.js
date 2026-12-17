@@ -12,7 +12,7 @@
 // The module is safe to import in Node (all browser work is guarded), and the
 // pure helpers at the top are unit-tested in tests/audio.test.mjs.
 
-import { SOUND } from './constants.js'
+import { REALISM, SOUND } from './constants.js'
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 const clamp01 = (v) => clamp(v, 0, 1)
@@ -66,6 +66,44 @@ export function cracklePopGap(proximity, rng = Math.random) {
   return gap * (0.6 + rng() * 0.8)
 }
 
+/**
+ * Realism alarm pattern (V1): three short bursts, then a pause, repeating.
+ * `phase` is seconds into the alarm; returns 1 while a burst sounds, else 0.
+ */
+export function alarmBurstEnvelope(phase) {
+  const A = REALISM.audio.alarm
+  const cycle =
+    A.bursts * A.burstSeconds + (A.bursts - 1) * A.gapSeconds + A.pauseSeconds
+  const p = ((phase % cycle) + cycle) % cycle
+  const period = A.burstSeconds + A.gapSeconds
+  for (let i = 0; i < A.bursts; i++) {
+    const start = i * period
+    if (p >= start && p < start + A.burstSeconds) return 1
+  }
+  return 0
+}
+
+/**
+ * Realism alarm gain + low-pass cutoff from the nearest sounder distance
+ * (cells), closed doors crossed and outdoor amount (0..1). Far and muffled
+ * through closed doors, using the existing alarm filter/gain nodes.
+ */
+export function alarmToneParams(dist = 0, closedDoors = 0, outdoor = 0) {
+  const A = REALISM.audio.alarm
+  const S = SOUND.alarm
+  const far = clamp01((Number.isFinite(dist) ? Math.max(0, dist) : A.audibleDistance) / A.audibleDistance)
+  const doors = Math.min(A.maxDoors, Math.max(0, closedDoors | 0))
+  const o = clamp01(outdoor)
+  const base = S.indoorCutoff * Math.pow(A.farCutoffRatio, far) * Math.pow(A.doorCutoffRatio, doors)
+  const cutoff = Math.max(80, base * (1 - o) + S.outdoorCutoff * 0.7 * o)
+  const gain =
+    A.gain *
+    (1 - (1 - A.farGainFactor) * far) *
+    Math.pow(A.doorGainFactor, doors) *
+    (1 + (S.outdoorGain - 1) * o)
+  return { cutoff, gain }
+}
+
 // ---- browser audio engine -------------------------------------------------
 
 const isBrowser = typeof window !== 'undefined'
@@ -85,6 +123,8 @@ let phase = 'idle' // 'briefing' | 'playing' | 'result' | 'idle'
 let alarmOn = false
 let alarmTimer = 0
 let alarmHigh = false
+let realismOn = REALISM.defaultOn // V1 realism effects (alarm pattern, hiss)
+let alarmCycle = 0 // seconds into the realism three-burst alarm cycle
 
 let stepDist = 0
 let popTimer = 0.4
@@ -189,8 +229,8 @@ function ensureGraph() {
 
   // alarm: triangle oscillator through its own low-pass
   const alarmOsc = ctx.createOscillator()
-  alarmOsc.type = SOUND.alarm.type
-  alarmOsc.frequency.value = SOUND.alarm.toneA
+  alarmOsc.type = realismOn ? REALISM.audio.alarm.type : SOUND.alarm.type
+  alarmOsc.frequency.value = realismOn ? REALISM.audio.alarm.freq : SOUND.alarm.toneA
   const alarmFilter = ctx.createBiquadFilter()
   alarmFilter.type = 'lowpass'
   alarmFilter.frequency.value = SOUND.alarm.indoorCutoff
@@ -221,6 +261,13 @@ function ensureGraph() {
 
   // wind: looping low-passed noise
   const wind = noiseLoop('lowpass', SOUND.ambience.windCutoff, SOUND.ambience.windQ)
+
+  // sprinkler spray hiss: looping band-passed noise (realism, V1)
+  const sprinklerHiss = noiseLoop(
+    'bandpass',
+    REALISM.audio.sprinkler.hissFreq,
+    REALISM.audio.sprinkler.hissQ,
+  )
 
   // distant siren: triangle oscillator through low-pass
   const sirenOsc = ctx.createOscillator()
@@ -262,6 +309,7 @@ function ensureGraph() {
     alarm: { osc: alarmOsc, filter: alarmFilter, gain: alarmGain },
     crackle: { src: crackleSrc, filter: crackleFilter, gain: crackleGain, pan: cracklePan },
     wind,
+    sprinklerHiss,
     siren: { osc: sirenOsc, filter: sirenFilter, gain: sirenGain },
     drone: { gain: droneGain },
     panNode,
@@ -489,6 +537,34 @@ function uiTick() {
   tone({ type: 'sine', freq: U.freq, duration: U.seconds, gain: U.gain, attack: 0.002 })
 }
 
+// V1 realism cues: soft click + hum drop when a zone loses normal power, and a
+// short hiss burst when a sprinkler head opens.
+function powerCut(pan = 0) {
+  const P = REALISM.audio.powerCut
+  noiseBurst({ duration: P.clickSeconds, gain: P.clickGain, freq: P.clickFreq, q: 1.2, pan, attack: 0.002 })
+  tone({
+    type: 'sine',
+    freq: P.humFrom,
+    freqEnd: P.humTo,
+    duration: P.humSeconds,
+    gain: P.humGain,
+    attack: 0.02,
+    pan,
+  })
+}
+
+function sprinklerStart(pan = 0) {
+  const H = REALISM.audio.sprinkler
+  noiseBurst({
+    duration: H.startSeconds,
+    gain: H.startGain,
+    freq: H.hissFreq,
+    q: H.hissQ,
+    pan,
+    attack: 0.04,
+  })
+}
+
 function footstep({ crouching = false, outdoor = false } = {}) {
   const F = SOUND.footstep
   noiseBurst({
@@ -540,7 +616,14 @@ function endBriefing() {
   phase = 'playing'
   alarmOn = true
   alarmTimer = 0
+  alarmCycle = 0
   applyGate()
+}
+
+/** Toggle V1 realism effects (three-burst alarm pattern, muffling, hiss). */
+function setRealism(v) {
+  realismOn = Boolean(v)
+  if (!realismOn) alarmCycle = 0
 }
 
 function stopAlarm() {
@@ -551,6 +634,7 @@ function resetRound() {
   alarmOn = false
   alarmTimer = 0
   alarmHigh = false
+  alarmCycle = 0
   stepDist = 0
   popTimer = 0.4
   heartTimer = 0
@@ -561,6 +645,7 @@ function resetRound() {
     setParam(graph.crackle.gain.gain, 0, 0.08)
     setParam(graph.wind.gain.gain, 0, 0.1)
     setParam(graph.siren.gain.gain, 0, 0.1)
+    setParam(graph.sprinklerHiss.gain.gain, 0, 0.1)
   }
 }
 
@@ -573,6 +658,7 @@ function playOutcome(won) {
     setParam(graph.crackle.gain.gain, 0, 0.08)
     setParam(graph.wind.gain.gain, 0, 0.1)
     setParam(graph.siren.gain.gain, 0, 0.1)
+    setParam(graph.sprinklerHiss.gain.gain, 0, 0.1)
   }
   if (!ctx || !active) return
   const O = SOUND.outcome
@@ -626,6 +712,7 @@ function update(dt, s = null) {
     setParam(A.crackle.gain.gain, 0, 0.1)
     setParam(A.wind.gain.gain, 0, 0.15)
     setParam(A.siren.gain.gain, 0, 0.15)
+    setParam(A.sprinklerHiss.gain.gain, 0, 0.12)
     stats.updateMs += (typeof performance !== 'undefined' ? performance.now() : 0) - t0
     stats.updateCalls += 1
     return
@@ -633,24 +720,45 @@ function update(dt, s = null) {
 
   const outdoor = clamp01(s.outdoor ?? 0)
 
-  // ---- alarm: two-tone loop, muffled once outside --------------------------
+  // ---- alarm ---------------------------------------------------------------
   if (alarmOn) {
     const AL = SOUND.alarm
-    alarmTimer += dt
-    if (alarmTimer >= AL.toneSeconds) {
-      alarmTimer -= AL.toneSeconds
-      alarmHigh = !alarmHigh
+    if (realismOn) {
+      // V1: three short bursts then a pause, muffled by distance and closed
+      // doors (Game passes the nearest sounder distance + closed door count)
+      alarmCycle += dt
+      const RA = REALISM.audio.alarm
+      const env = alarmBurstEnvelope(alarmCycle)
       try {
-        A.alarm.osc.frequency.setTargetAtTime(alarmHigh ? AL.toneB : AL.toneA, ctx.currentTime, 0.01)
+        A.alarm.osc.frequency.setTargetAtTime(RA.freq, ctx.currentTime, 0.01)
       } catch {
         // ignore
       }
+      const p = alarmToneParams(s.alarmDist ?? 0, s.alarmDoors ?? 0, outdoor)
+      setParam(A.alarm.gain.gain, p.gain * env, env > 0.5 ? 0.012 : 0.02)
+      setParam(A.alarm.filter.frequency, p.cutoff, 0.1)
+    } else {
+      // original two-tone loop, muffled once outside
+      alarmTimer += dt
+      if (alarmTimer >= AL.toneSeconds) {
+        alarmTimer -= AL.toneSeconds
+        alarmHigh = !alarmHigh
+        try {
+          A.alarm.osc.frequency.setTargetAtTime(alarmHigh ? AL.toneB : AL.toneA, ctx.currentTime, 0.01)
+        } catch {
+          // ignore
+        }
+      }
+      setParam(A.alarm.gain.gain, AL.gain * (1 + (AL.outdoorGain - 1) * outdoor), 0.06)
+      setParam(A.alarm.filter.frequency, AL.indoorCutoff + (AL.outdoorCutoff - AL.indoorCutoff) * outdoor, 0.1)
     }
-    setParam(A.alarm.gain.gain, AL.gain * (1 + (AL.outdoorGain - 1) * outdoor), 0.06)
-    setParam(A.alarm.filter.frequency, AL.indoorCutoff + (AL.outdoorCutoff - AL.indoorCutoff) * outdoor, 0.1)
   } else {
     setParam(A.alarm.gain.gain, 0, 0.06)
   }
+
+  // ---- sprinkler hiss: louder near an active head (V1) ---------------------
+  const sprinklerProx = realismOn ? clamp01(s.sprinklerProx ?? 0) : 0
+  setParam(A.sprinklerHiss.gain.gain, REALISM.audio.sprinkler.hissGain * sprinklerProx, 0.12)
 
   // ---- fire crackle: louder / brighter / panned toward the nearest fire ----
   const C = SOUND.crackle
@@ -782,6 +890,7 @@ export const audio = {
   playOutcome,
   update,
   setMuffle,
+  setRealism,
   // state
   isMuted: () => muted,
   setMuted,
@@ -803,6 +912,8 @@ export const audio = {
   shout,
   cough,
   uiTick,
+  powerCut,
+  sprinklerStart,
   // helpers/stats
   stats: () => ({ ...stats, activeVoices, peak: stats.voicesPeak, ctxState: ctx ? ctx.state : 'none' }),
   resetStats() {

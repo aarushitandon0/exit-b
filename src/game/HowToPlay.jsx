@@ -22,14 +22,14 @@ const vars = {
   '--ht-gap': `${HOWTO.layout.gap}px`,
   '--ht-bracket-len': `${HOWTO.layout.bracket}px`,
   '--ht-bracket-inset': `${HOWTO.layout.bracketInset}px`,
-  '--ht-title-size': `${HOWTO.layout.titleSize}px`,
-  '--ht-kicker-size': `${HOWTO.layout.kickerSize}px`,
-  '--ht-section-size': `${HOWTO.layout.sectionSize}px`,
-  '--ht-body-size': `${HOWTO.layout.bodySize}px`,
-  '--ht-small-size': `${HOWTO.layout.smallSize}px`,
-  '--ht-rule-size': `${HOWTO.layout.ruleSize}px`,
-  '--ht-key-size': `${HOWTO.layout.keySize}px`,
-  '--ht-key-h': `${HOWTO.layout.keyHeight}px`,
+  '--ht-title-size': `${HOWTO.layout.titleSize}`,
+  '--ht-kicker-size': `${HOWTO.layout.kickerSize}`,
+  '--ht-section-size': `${HOWTO.layout.sectionSize}`,
+  '--ht-body-size': `${HOWTO.layout.bodySize}`,
+  '--ht-small-size': `${HOWTO.layout.smallSize}`,
+  '--ht-rule-size': `${HOWTO.layout.ruleSize}`,
+  '--ht-key-size': `${HOWTO.layout.keySize}`,
+  '--ht-key-h': `${HOWTO.layout.keyHeight}`,
 }
 
 function isTouchOnly() {

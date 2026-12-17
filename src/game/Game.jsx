@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { buildWorld } from './world.js'
-import { furnishMap, buildFurniture } from './furnish.js'
+import { furnishMap, buildFurniture, buildingTypeOf } from './furnish.js'
 import { createPost } from './postfx.js'
 import { moveWithCollision } from './collision.js'
 import { createFireSim, findUsualExit } from './fire.js'
@@ -30,6 +30,12 @@ import { buildDebrief } from './debrief.js'
 import { analyzeBuilding } from './buildingAnalysis.js'
 import { createDoseTracker } from './exposure.js'
 import { audio, panFor } from './audio.js'
+import {
+  createRealismSystem,
+  nearestActiveHeadDistance,
+  nearestSounderInfo,
+} from './realism.js'
+import { createRealismVisuals } from './realismVisuals.js'
 import Hud from './Hud.jsx'
 import { Briefing, ResultScreen } from './EndScreens.jsx'
 import Debrief from './Debrief.jsx'
@@ -54,6 +60,7 @@ import {
   OUTSIDE,
   PERF,
   PLAYER,
+  REALISM,
   REFUGE,
   RESULT,
   ROUND,
@@ -98,6 +105,8 @@ export default function Game({
   onPlaySample,
   blockMode = ANALYSIS.blockMode.usual,
   onBlockModeChange,
+  realism = REALISM.defaultOn,
+  onRealismChange,
 }) {
   const hostRef = useRef(null)
   // Auto-furnish once per map (deterministic, runtime only). Attached to the
@@ -123,6 +132,8 @@ export default function Game({
   const doorTintRef = useRef(null)
   // Lift trap fade-to-black overlay.
   const liftFadeRef = useRef(null)
+  // Realism (V1): PA announcement caption line (opacity driven per frame).
+  const paCaptionRef = useRef(null)
   // Briefing overlay (round start) and result overlay (round end). Rare state
   // changes only — the game loop never re-renders React per frame.
   const [briefing, setBriefing] = useState(true)
@@ -231,6 +242,13 @@ export default function Game({
     renderer.domElement.className = 'canvas'
     host.appendChild(renderer.domElement)
 
+    // Realism effects (V1): toggle from the pause panel; off plays exactly as
+    // before. Strobe is disabled under prefers-reduced-motion.
+    const realismOn = realism !== false
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+
     const scene = new THREE.Scene()
     scene.background = new THREE.Color(COLORS.background)
 
@@ -268,7 +286,11 @@ export default function Game({
         `${assembly.distanceFromEdge.toFixed(1)} cells from the building edge`,
     )
 
-    const world = buildWorld(scene, map, { usualExitId: usualExit?.id, renderer })
+    const world = buildWorld(scene, map, {
+      usualExitId: usualExit?.id,
+      renderer,
+      realism: realismOn,
+    })
     const usualExitMark = world.usualExitMark
     const env = world.env
 
@@ -289,6 +311,36 @@ export default function Game({
         `exits reachable: ${furnish.report.exitsReachable} (${furnish.report.reachableExits.join(',')}), ` +
         `rooms connected: ${furnish.report.roomsConnected}`,
     )
+
+    // ---- realism (V1): sounder-strobes, emergency lighting, static floor
+    // strips + door markers, sprinklers. Runtime-only, built from the map.
+    const realismSystem = realismOn
+      ? createRealismSystem(map, {
+          buildingType: buildingTypeOf(map),
+          seed:
+            (map.width * 131 +
+              map.height * 17 +
+              (map.youAreHere?.x ?? 0) * 7 +
+              (map.youAreHere?.y ?? 0)) >>>
+            0,
+        })
+      : null
+    const realismFx = realismSystem
+      ? createRealismVisuals(scene, map, { system: realismSystem, reducedMotion })
+      : null
+    if (realismSystem) {
+      // emergency wall lights join the existing fixed light pool (weak fill)
+      env.addFixtures(realismSystem.emergencyFixtures)
+      // tag ceiling fixtures with their zone for the emergency lighting cut-out
+      for (const f of env.fixtures) {
+        if (f.street || f.emergency) continue
+        const cx = Math.floor(f.x)
+        const cy = Math.floor(f.z)
+        if (cx >= 0 && cy >= 0 && cx < map.width && cy < map.height) {
+          f.zone = realismSystem.zoneInfo.zoneAt[cy * map.width + cx]
+        }
+      }
+    }
 
     // ---- lighting (fixture pool + hemisphere live in world.js) ------------
     const playerLight = new THREE.PointLight(
@@ -356,6 +408,7 @@ export default function Game({
     // pause panel are silent. `audioState` is filled by update() every frame.
     audio.bindGestures()
     audio.setActive(true)
+    audio.setRealism(realismOn)
     audio.resetRound()
     audio.startBriefing()
     const unsubscribeMute = audio.onMuteChange(setMuted)
@@ -373,8 +426,39 @@ export default function Game({
       fireZ: 0,
       breath: 1,
       exposure: 0,
+      alarmDist: 0, // V1: cells to nearest sounder-strobe
+      alarmDoors: 0, // V1: closed doors between player and that sounder
+      sprinklerProx: 0, // V1: 0..1 closeness to the nearest active head
     }
     const panTo = (x, z, scale) => panFor(player.x, player.z, player.yaw, x, z, scale)
+    // V1 PA caption: shown for a few seconds when the alarm starts (briefing ends)
+    const paCaptionEl = paCaptionRef.current
+    let paCaptionT = 0 // simulated seconds since the caption began
+    let paCaptionPending = false // armed when the alarm starts; begins on the first playing frame
+    let paCaptionActive = false
+    const updatePaCaption = (dt) => {
+      if (!paCaptionEl) return
+      if (paCaptionPending) {
+        paCaptionPending = false
+        paCaptionActive = true
+        paCaptionT = 0
+      }
+      if (!paCaptionActive) return
+      // timed with game dt (capped per frame) so a slow first frame never
+      // swallows the caption; on a normal 60 fps machine it is ~5.75 s
+      paCaptionT += dt
+      const P = REALISM.pa
+      const total = P.fadeIn + P.hold + P.fadeOut
+      let op = 0
+      if (paCaptionT < P.fadeIn) op = paCaptionT / P.fadeIn
+      else if (paCaptionT < P.fadeIn + P.hold) op = 1
+      else if (paCaptionT < total) op = (total - paCaptionT) / P.fadeOut
+      else {
+        paCaptionActive = false
+        op = 0
+      }
+      paCaptionEl.style.opacity = Math.max(0, Math.min(1, op)).toFixed(3)
+    }
 
     /** Briefing cleared (timed out or skipped): the round clock starts now. */
     const endBriefing = () => {
@@ -386,6 +470,21 @@ export default function Game({
       runLog.startAlarm(0)
       audioState.phase = 'playing'
       audio.endBriefing()
+      if (realismOn) paCaptionPending = true
+    }
+
+    // V1 realism events from the sim (emergency lighting cut, sprinkler head
+    // opens): record in the run log and play the synthesised cue.
+    const processRealismEvents = () => {
+      if (!realismSystem) return
+      for (const ev of realismSystem.emergency.events) {
+        runLog.zoneDarkened()
+        audio.powerCut(panTo(ev.cx, ev.cy, REALISM.audio.powerCut.panScale))
+      }
+      for (const ev of realismSystem.sprinklers.events) {
+        runLog.sprinklerActivated(ev.x, ev.y, round.elapsed)
+        audio.sprinklerStart(panTo(ev.x + 0.5, ev.y + 0.5, REALISM.audio.sprinkler.panScale))
+      }
     }
 
     // ---- doors (runtime state from the map's D cells) ---------------------
@@ -395,6 +494,7 @@ export default function Game({
 
     // ---- simulations ------------------------------------------------------
     let sim = createFireSim(map, { usualExit, doors })
+    if (realismSystem) sim.setSuppression(realismSystem.suppressor)
     const smoke = createSmokeSim(map)
     smoke.setDoors(doors)
     const round = new Round()
@@ -503,8 +603,15 @@ export default function Game({
     // ---- volumetric smoke visuals (puffs on Medium/Low, raymarch on High) ---
     const smokeVisuals = createSmokeVisuals(scene, renderer, camera, map)
 
-    // ---- coworker visuals: 4 instanced body meshes + pooled bubble sprites --
-    const npcVisuals = createNpcVisuals(scene, npcs, { map, doors })
+    // ---- coworker visuals: procedural instanced figures + bubble atlas ------
+    const npcAlarmPoint = usualExit ? { x: usualExit.x + 0.5, z: usualExit.y + 0.5 } : null
+    const npcCtxForVisuals = { alarm: npcAlarmPoint }
+    const npcVisuals = createNpcVisuals(scene, npcs, {
+      map,
+      doors,
+      furniture: map.furniture,
+      alarm: npcAlarmPoint,
+    })
     npcVisuals.update(0, 0, player)
 
     // shout / bump / team state
@@ -529,8 +636,18 @@ export default function Game({
       Object.assign(player, spawn, { speed: 0, turnVel: 0, bobPhase: 0 })
       keys.clear()
       sim = createFireSim(map, { usualExit, doors })
+      if (realismSystem) sim.setSuppression(realismSystem.suppressor)
       smoke.reset()
       doors.reset()
+      realismSystem?.reset()
+      realismFx?.reset()
+      paCaptionT = 0
+      paCaptionPending = false
+      paCaptionActive = false
+      if (paCaptionEl) paCaptionEl.style.opacity = '0'
+      audioState.alarmDist = 0
+      audioState.alarmDoors = 0
+      audioState.sprinklerProx = 0
       syncDoorLeaves(true)
       feeling = null
       lookedDoor = null
@@ -651,8 +768,10 @@ export default function Game({
         helper: {
           present: Boolean(npcs.helper),
           sheltered: npcs.helper?.state === 'sheltered',
+          safe: npcs.helper?.state === 'safe',
         },
         rollCall: rollCallInfoRef.current,
+        realism: realismOn,
       })
       const t2 = performance.now()
       data.astarMs = t1 - t0
@@ -1044,6 +1163,42 @@ export default function Game({
     // small debug hooks (same idea as window.__exitbStats) for browser tests
     window.__exitbNpcs = npcs
     window.__exitbPlayer = player
+    window.__exitbNpcVisuals = npcVisuals
+    window.__exitbRealism = realismSystem
+    window.__exitbRealismFx = realismFx
+    // debug accessors for browser checks (same idea as __exitbStats/__exitbNpcs)
+    window.__exitbGame = {
+      get sim() {
+        return sim
+      },
+      get smoke() {
+        return smoke
+      },
+      get round() {
+        return round
+      },
+      get doors() {
+        return doors
+      },
+      get runLog() {
+        return runLog
+      },
+      get realism() {
+        return realismSystem
+      },
+      get realismFx() {
+        return realismFx
+      },
+      get briefing() {
+        return briefingActive
+      },
+      get result() {
+        return resultActive
+      },
+      get assembly() {
+        return assembly
+      },
+    }
 
     // ---- simulation -------------------------------------------------------
     const held = (...codes) => codes.some((c) => keys.has(c))
@@ -1080,6 +1235,10 @@ export default function Game({
       doors.notePlayer(player.x, player.z, round.elapsed)
       sim.step(chunk)
       smoke.step(chunk, sim.burning)
+      if (realismSystem) {
+        realismSystem.update(chunk, { fire: sim, smoke, time: round.elapsed })
+        processRealismEvents()
+      }
       logSimTimeline(round.elapsed)
       const onFireChunk = sim.checkPlayer(player.x, player.z)
       const eye = PLAYER.eyeHeight - crouchAmount * (PLAYER.eyeHeight - CROUCH.height)
@@ -1246,9 +1405,15 @@ export default function Game({
       // Carrying the laptop and bag slows the walk by BELONGINGS.carrySpeedFactor.
       const carryScale = carrying ? BELONGINGS.carrySpeedFactor : 1
       const bumpScale = playerBumpTimer > 0 ? NPC.bump.playerSlowFactor : 1
-      // guiding the helper slows the player a little
-      const guideScale =
-        npcs.helper && npcs.helper.state === 'guided' ? REFUGE.helper.playerSlowFactor : 1
+      // guiding the helper: the player walks at the helper's own pace (a little
+      // faster, so you can lead, but never outrun the wheelchair) — walking
+      // together is what makes the escort work
+      let guideScale = 1
+      if (npcs.helper && npcs.helper.state === 'guided') {
+        const helperSpeed = NPC.speed * REFUGE.helper.speedFactor
+        const pace = (helperSpeed * REFUGE.helper.playerPaceFactor) / PLAYER.speed
+        guideScale = Math.min(REFUGE.helper.playerSlowFactor, pace)
+      }
       const speedScale =
         (1 - crouchAmount * (1 - CROUCH.speedFactor)) * carryScale * bumpScale * guideScale
       const targetSpeed = forwardInput * PLAYER.speed * speedScale
@@ -1354,6 +1519,10 @@ export default function Game({
         // per-cell concentration; breath and visibility read what the player's
         // head is actually in at eye height (crouching puts you under the layer).
         smoke.step(dt, sim.burning)
+        if (realismSystem) {
+          realismSystem.update(dt, { fire: sim, smoke, time: round.elapsed })
+          processRealismEvents()
+        }
         logSimTimeline(round.elapsed)
         localSmoke = smoke.concentrationAtWorld(player.x, player.z)
         smokeExposure = smoke.exposureAt(player.x, player.z, eyeHeight)
@@ -1483,7 +1652,21 @@ export default function Game({
       audioState.fireZ = nearestFireZ
       audioState.breath = round.breath
       audioState.exposure = smokeExposure
+      if (realismSystem) {
+        const snd = nearestSounderInfo(realismSystem.sounders, player.x, player.z, map, doors)
+        audioState.alarmDist = snd ? snd.dist : REALISM.audio.alarm.audibleDistance
+        audioState.alarmDoors = snd ? snd.closedDoors : 0
+        const headDist = nearestActiveHeadDistance(
+          realismSystem.sprinklers.heads,
+          player.x,
+          player.z,
+        )
+        audioState.sprinklerProx = Number.isFinite(headDist)
+          ? clamp01(1 - headDist / REALISM.audio.sprinkler.hissRadius)
+          : 0
+      }
       audio.setMuffle(audioHook.muffle)
+      updatePaCaption(dt)
 
       // read-only run recorder for the later debrief (preallocated, no allocs)
       runLog.noteLiftDistance(nearestLiftDistance(map, player.x, player.z))
@@ -1739,7 +1922,15 @@ export default function Game({
       const t = clock.elapsedTime
 
       // environment: fixture flicker/cut-out, alarm arc, pooled lights, soot
-      env.update(dt, t, player, sim.burning, round.elapsed)
+      // (+ V1 emergency lighting: zone power cut dims normal fixtures)
+      env.update(
+        dt,
+        t,
+        player,
+        sim.burning,
+        round.elapsed,
+        realismSystem ? { zoneOff: realismSystem.emergency.zoneOff } : null,
+      )
 
       // fire: billboarded flames, floor glow and embers; light the blaze from
       // the average of all burning cells with one shared light
@@ -1777,11 +1968,20 @@ export default function Game({
       // area of refuge: gentle pulse on the floor rim of light
       refugeVisuals.update(t)
 
+      // V1 realism visuals: sounder strobe pulse (≤ 2 Hz, off with reduced
+      // motion), sprinkler spray droplets and wet floor patches
+      if (realismFx) {
+        realismFx.update(dt, t, {
+          alarmOn: !briefingActive && !resultActive && round.status === 'playing',
+          camera,
+        })
+      }
+
       // volumetric smoke: puffs (Medium/Low) or the density grid + lights (High)
       smokeVisuals.update(dt, t, camera, smoke, sim.burning, env.fixtures, fireLight)
 
-      // coworker poses (walk cycle / seated), bubbles (pooled sprites)
-      npcVisuals.update(dt, t, player)
+      // coworker poses (walk cycle / seated / stand-up / cough / stumble), bubbles
+      npcVisuals.update(dt, t, player, npcCtxForVisuals)
     }
 
     const clock = new THREE.Clock()
@@ -1806,6 +2006,10 @@ export default function Game({
       const dt = Math.min(rawDt, 0.05)
       // audio runs every frame (drone during briefing, smoothing while paused/result)
       audio.update(dt, audioState.phase === 'playing' ? audioState : null)
+      // V1 strobe is off while paused / briefing / result
+      if (realismFx && (pausedRef.current || briefingActive || resultActive)) {
+        realismFx.update(0, clock.elapsedTime, { alarmOn: false, camera })
+      }
       // belongings glow pulse: runs even during the briefing so the warm-white
       // outline reads through the dark overlay
       if (belongingsFx) {
@@ -1910,9 +2114,14 @@ export default function Game({
       npcVisuals.dispose()
       outside.dispose()
       refugeVisuals.dispose()
+      realismFx?.dispose()
       setTeam([])
       window.__exitbNpcs = null
       window.__exitbPlayer = null
+      window.__exitbNpcVisuals = null
+      window.__exitbRealism = null
+      window.__exitbRealismFx = null
+      window.__exitbGame = null
       unsubscribeMute()
       audio.setActive(false)
       audioHook.set(0)
@@ -1927,7 +2136,7 @@ export default function Game({
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [map, onExit, onNextSeat, onAbout, furnish, blockMode, criticalExit, criticalMode])
+  }, [map, onExit, onNextSeat, onAbout, furnish, blockMode, criticalExit, criticalMode, realism])
 
   if (webglMissing) {
     return (
@@ -1946,8 +2155,8 @@ export default function Game({
     '--pf-right': `${PERF.overlay.layout.right}px`,
     '--pf-pad-x': `${PERF.overlay.layout.padX}px`,
     '--pf-pad-y': `${PERF.overlay.layout.padY}px`,
-    '--pf-font-size': `${PERF.overlay.layout.fontSize}px`,
-    '--pf-value-size': `${PERF.overlay.layout.valueSize}px`,
+    '--pf-font-size': `${PERF.overlay.layout.fontSize}`,
+    '--pf-value-size': `${PERF.overlay.layout.valueSize}`,
     '--pf-gap': `${PERF.overlay.layout.gap}px`,
     '--pf-min-w': `${PERF.overlay.layout.minWidth}px`,
     '--pf-panel': PERF.overlay.colors.panel,
@@ -1975,6 +2184,11 @@ export default function Game({
       <div className="smoke-irritation" ref={irritationRef} aria-hidden="true" />
       <div className="door-tint" ref={doorTintRef} aria-hidden="true" />
       <div className="lift-fade" ref={liftFadeRef} aria-hidden="true" />
+      {realism !== false && (
+        <div className="pa-caption" ref={paCaptionRef} aria-hidden="true">
+          {REALISM.strings.paCaption}
+        </div>
+      )}
       <Hud
         map={map}
         stateRef={hudStateRef}
@@ -1989,6 +2203,13 @@ export default function Game({
         onAbout={() => onAbout?.()}
         blockMode={blockMode}
         onBlockModeChange={onBlockModeChange}
+        realism={realism}
+        onRealismChange={onRealismChange}
+        muted={muted}
+        onToggleMute={() => {
+          audio.unlock()
+          audio.toggleMute()
+        }}
       />
       {howTo && (
         <HowToPlay
@@ -1996,27 +2217,6 @@ export default function Game({
           onClose={() => actionsRef.current.closeHowTo?.()}
         />
       )}
-      <button
-        type="button"
-        className={`hud-mute${muted ? ' is-muted' : ''}`}
-        onClick={() => {
-          audio.unlock()
-          audio.toggleMute()
-        }}
-        aria-label={muted ? SOUND.strings.unmute : SOUND.strings.mute}
-        title={`${muted ? SOUND.strings.unmute : SOUND.strings.mute} (${SOUND.strings.key})`}
-        aria-pressed={muted}
-      >
-        <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
-          <path d="M3 7.5h3l4-3v11l-4-3H3z" fill="currentColor" />
-          {muted ? (
-            <path d="M12.5 7l4.5 6M17 7l-4.5 6" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
-          ) : (
-            <path d="M12.5 6.5a4.5 4.5 0 0 1 0 7M14.8 4.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" />
-          )}
-        </svg>
-        <span className="hud-mute-key">{SOUND.strings.key}</span>
-      </button>
       <div className="perf-overlay" style={perfVars} hidden={!perfOpen} aria-hidden={!perfOpen}>
         <div className="perf-title">{PERF.strings.overlayTitle}</div>
         <div className="perf-row">

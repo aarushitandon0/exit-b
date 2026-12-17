@@ -6,7 +6,8 @@
   inset: 0;
   z-index: 200;
   display: grid;
-  place-items: center;
+  place-items: start center;
+  overflow-y: auto;
   padding: 24px 16px;
   background: var(--pk-bg);
   backdrop-filter: blur(3px);
@@ -17,6 +18,7 @@
 
 .pk-panel {
   position: relative;
+  margin: auto 0;
   width: min(620px, 100%);
   padding: 24px 22px 22px;
   border: 1px solid var(--pk-border);
@@ -65,14 +67,14 @@
 }
 .pk-kicker {
   margin: 0 0 6px;
-  font-size: 10px;
+  font-size: var(--fs-caption);
   font-weight: 500;
   letter-spacing: 0.24em;
   color: var(--pk-green);
 }
 .pk-sub {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-body);
   line-height: 1.6;
   color: var(--pk-steel-dim);
 }
@@ -85,7 +87,7 @@
   background: transparent;
   color: var(--pk-steel);
   font-family: inherit;
-  font-size: 9px;
+  font-size: var(--fs-label);
   letter-spacing: 0.16em;
   cursor: pointer;
   white-space: nowrap;
@@ -145,7 +147,7 @@
   background: transparent;
   color: var(--pk-steel-dim);
   font-family: inherit;
-  font-size: 8px;
+  font-size: var(--fs-caption);
   letter-spacing: 0.18em;
   cursor: pointer;
 }
@@ -170,20 +172,20 @@
 }
 .pk-report-title {
   margin: 0 0 4px;
-  font-size: 10px;
+  font-size: var(--fs-label);
   letter-spacing: 0.24em;
   color: var(--pk-amber);
 }
 .pk-report-name {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-body);
   font-weight: 600;
   letter-spacing: 0.12em;
   color: var(--pk-steel);
 }
 .pk-report-name span {
   font-weight: 400;
-  font-size: 9px;
+  font-size: var(--fs-caption);
   letter-spacing: 0.18em;
   color: var(--pk-green);
 }
@@ -208,7 +210,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 12px;
-  font-size: 8px;
+  font-size: var(--fs-caption);
   letter-spacing: 0.14em;
   color: var(--pk-steel-dim);
 }
@@ -226,7 +228,7 @@
 }
 .pk-heat-gradient i {
   font-style: normal;
-  font-size: 7px;
+  font-size: var(--fs-caption);
 }
 .pk-heat-key {
   display: inline-flex;
@@ -251,7 +253,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  font-size: 10px;
+  font-size: var(--fs-caption);
   line-height: 1.55;
   color: var(--pk-steel);
 }
@@ -260,7 +262,7 @@
 }
 .pk-note {
   margin: 10px 0 0;
-  font-size: 8px;
+  font-size: var(--fs-caption);
   line-height: 1.5;
   letter-spacing: 0.06em;
   color: var(--pk-steel-dim);
@@ -273,13 +275,13 @@
 }
 .pk-card-name {
   margin-top: 4px;
-  font-size: 11px;
+  font-size: var(--fs-label);
   font-weight: 600;
   letter-spacing: 0.14em;
   color: var(--pk-steel);
 }
 .pk-card-type {
-  font-size: 9px;
+  font-size: var(--fs-caption);
   letter-spacing: 0.2em;
   color: var(--pk-green);
 }

@@ -4,7 +4,7 @@
 // Debrief.jsx. All weights, thresholds and strings live in DEBRIEF
 // (constants.js).
 
-import { ANALYSIS, DEBRIEF, LIFT, OUTSIDE, PLAYER, RESULT, ROUND } from './constants.js'
+import { ANALYSIS, DEBRIEF, LIFT, OUTSIDE, PLAYER, REALISM, RESULT, ROUND } from './constants.js'
 import { analyzeBuilding } from './buildingAnalysis.js'
 import { exposureFromRunLog, marginScoreFraction } from './exposure.js'
 
@@ -246,8 +246,10 @@ export function buildChecklist({
   if (helper !== undefined) {
     if (!helper || !helper.present) {
       add('helped', 'na', S.items.helped.na)
-    } else if (helper.sheltered) {
-      add('helped', 'done', S.items.helped.done)
+    } else if (helper.sheltered || helper.safe) {
+      // sheltered in the area of refuge (wheelchair) or, for a helper who can
+      // walk, escorted all the way to the assembly point
+      add('helped', 'done', helper.safe && !helper.sheltered ? S.items.helped.doneSafe : S.items.helped.done)
     } else {
       add('helped', 'missed', S.items.helped.missed)
     }
@@ -315,6 +317,7 @@ export function buildDebrief({
   npcTotal = null,
   helper = undefined,
   rollCall = undefined,
+  realism = false,
 }) {
   const W = DEBRIEF.weights
   const S = DEBRIEF.strings
@@ -452,7 +455,21 @@ export function buildDebrief({
   for (let i = 0; i < fire.length; i++) duration = Math.max(duration, fire[i].t)
   for (let i = 0; i < smoke.length; i++) duration = Math.max(duration, smoke[i].t)
 
+  // Realism (V1): sprinkler activations for the replay timeline + two short
+  // lessons shown only when relevant (and only while realism effects are on).
+  const sprinklers = []
+  const sprinklerTotal = Math.min(ev.sprinklersActivated ?? 0, ev.sprinklerTimes?.length ?? 0)
+  for (let i = 0; i < sprinklerTotal; i++) {
+    sprinklers.push({ x: ev.sprinklerX[i], y: ev.sprinklerY[i], t: ev.sprinklerTimes[i] })
+    duration = Math.max(duration, ev.sprinklerTimes[i])
+  }
+  const tips = []
   const blockedExit = (map.exits ?? []).find((e) => e.id === blockedExitId) ?? null
+  if (realism) {
+    const T = REALISM.strings.debriefTips
+    if ((ev.zonesDarkened ?? 0) > 0) tips.push(T.lighting)
+    if (blockedExit) tips.push(T.exitSigns)
+  }
 
   // ---- BUILDING REPORT (mechanics 5): graph analysis + heat map data --------
   const tAnalysis = performance.now()
@@ -503,8 +520,11 @@ export function buildDebrief({
       seat: seat ? { x: seat.x, y: seat.y } : null,
       fire,
       smoke,
+      sprinklers,
       timestamps: replayTimestamps(runLog, duration),
     },
+    // realism (V1): short lessons shown when relevant
+    tips: realism ? { title: REALISM.strings.debriefTips.title, items: tips } : null,
     // coworkers
     npc: {
       total: npcCount,

@@ -6,9 +6,9 @@ const vars = {
   '--ge-font-numbers': HUD.fonts.numbers,
   '--ge-max-w': `${PERF.errorCard.maxWidth}px`,
   '--ge-pad': `${PERF.errorCard.pad}px`,
-  '--ge-title-size': `${PERF.errorCard.titleSize}px`,
-  '--ge-body-size': `${PERF.errorCard.bodySize}px`,
-  '--ge-small-size': `${PERF.errorCard.smallSize}px`,
+  '--ge-title-size': `${PERF.errorCard.titleSize}`,
+  '--ge-body-size': `${PERF.errorCard.bodySize}`,
+  '--ge-small-size': `${PERF.errorCard.smallSize}`,
   '--ge-notch': `${PERF.errorCard.notch}px`,
 }
 

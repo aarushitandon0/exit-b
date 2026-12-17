@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-500.css'
 import '@fontsource/barlow-condensed/latin-600.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
-import { ABOUT, ANALYSIS, BELONGINGS, DOORS, HOWTO, HUD, LIFT, NPC, OUTSIDE, ROUND } from './constants.js'
+import { ABOUT, ANALYSIS, BELONGINGS, DOORS, HOWTO, HUD, LIFT, NPC, OUTSIDE, REALISM, ROUND, SOUND } from './constants.js'
 import {
   buildStaticLayer,
   createFog,
@@ -216,6 +216,60 @@ function MapOverlay({ map, stateRef }) {
   )
 }
 
+/**
+ * Sound on/off button under the minimap: 26 px speaker icon, 44 px+ hit area,
+ * a clear SOUND ON (green) / SOUND OFF (red) label and the M key hint.
+ */
+function SoundButton({ muted, onToggle }) {
+  const label = muted ? SOUND.strings.off : SOUND.strings.on
+  return (
+    <button
+      type="button"
+      className={`hud-sound${muted ? ' is-off' : ' is-on'}`}
+      onClick={onToggle}
+      aria-label={muted ? SOUND.strings.unmute : SOUND.strings.mute}
+      aria-pressed={muted}
+      title={`${muted ? SOUND.strings.unmute : SOUND.strings.mute} (${SOUND.strings.key})`}
+    >
+      <span className="hud-sound-icon" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="26" height="26">
+          <path d="M4 12h5l7-5.5v19L9 20H4z" fill="currentColor" />
+          {muted ? (
+            <path
+              d="M20 11.5l8 9M28 11.5l-8 9"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              fill="none"
+              strokeLinecap="round"
+            />
+          ) : (
+            <>
+              <path
+                d="M20 10.5a7.5 7.5 0 0 1 0 11"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                fill="none"
+                strokeLinecap="round"
+              />
+              <path
+                d="M23.6 7.2a12 12 0 0 1 0 17.6"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                fill="none"
+                strokeLinecap="round"
+              />
+            </>
+          )}
+        </svg>
+      </span>
+      <span className="hud-sound-label">{label}</span>
+      <span className="hud-sound-key" aria-hidden="true">
+        {SOUND.strings.key}
+      </span>
+    </button>
+  )
+}
+
 /** Esc pause panel: freezes the round until Resume / Restart / Back. */
 function PausePanel({
   mode,
@@ -227,6 +281,10 @@ function PausePanel({
   onAbout,
   blockMode,
   onBlockModeChange,
+  realism,
+  onRealismChange,
+  muted,
+  onToggleMute,
 }) {
   const resumeRef = useRef(null)
   useEffect(() => {
@@ -304,6 +362,69 @@ function PausePanel({
             <p className="pause-mode-hint">{ANALYSIS.blockMode.pauseHint[blockMode] ?? ''}</p>
           </div>
         )}
+        {onRealismChange && (
+          <div className="pause-mode">
+            <div className="pause-mode-label">{REALISM.strings.pauseLabel}</div>
+            <div
+              className="pause-mode-toggle"
+              role="group"
+              aria-label={REALISM.strings.pauseLabel}
+            >
+              {['on', 'off'].map((m) => {
+                const active = (m === 'on') === Boolean(realism)
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`pause-mode-btn${active ? ' is-active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => onRealismChange(m === 'on')}
+                  >
+                    {REALISM.strings.modes[m]}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="pause-mode-hint">
+              {REALISM.strings.pauseHint[realism ? 'on' : 'off']}
+            </p>
+          </div>
+        )}
+        {onToggleMute && (
+          <div className="pause-mode">
+            <div className="pause-mode-label">
+              {SOUND.strings.pauseLabel}
+              <span className="pause-mode-key">{SOUND.strings.key}</span>
+            </div>
+            <div
+              className="pause-mode-toggle"
+              role="group"
+              aria-label={SOUND.strings.pauseLabel}
+            >
+              {['on', 'off'].map((m) => {
+                const active = (m === 'on') === !muted
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`pause-mode-btn${active ? ' is-active' : ''}${
+                      m === 'off' && active ? ' is-off' : ''
+                    }`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (!active) onToggleMute()
+                    }}
+                  >
+                    {SOUND.strings.modes[m]}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="pause-mode-hint">
+              {muted ? SOUND.strings.pauseHintOff : SOUND.strings.pauseHintOn}
+            </p>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -330,6 +451,10 @@ export default function Hud({
   onAbout,
   blockMode = ANALYSIS.blockMode.usual,
   onBlockModeChange,
+  realism = REALISM.defaultOn,
+  onRealismChange,
+  muted = false,
+  onToggleMute = null,
 }) {
   const [small, setSmall] = useState(
     () => window.matchMedia(`(max-width: ${HUD.map.breakpoint - 1}px)`).matches,
@@ -659,9 +784,9 @@ export default function Hud({
     '--hud-chip-bg': HUD.colors.chipBg,
     '--hud-margin': `${HUD.layout.margin}px`,
     '--hud-stack-gap': `${HUD.layout.stackGap}px`,
-    '--hud-timer-size': `${HUD.layout.timerSize}px`,
-    '--hud-status-size': `${HUD.layout.statusSize}px`,
-    '--hud-label-size': `${HUD.layout.labelSize}px`,
+    '--hud-timer-size': `${HUD.layout.timerSize}`,
+    '--hud-status-size': `${HUD.layout.statusSize}`,
+    '--hud-label-size': `${HUD.layout.labelSize}`,
     '--hud-bar-height': `${HUD.layout.barHeight}px`,
     '--hud-bar-gap': `${HUD.layout.barGap}px`,
     '--hud-notch': `${HUD.layout.notch}px`,
@@ -672,16 +797,17 @@ export default function Hud({
     '--hud-compass-w': `${HUD.compass.width}px`,
     '--hud-compass-h': `${HUD.compass.height}px`,
     '--hud-stance-size': `${HUD.stance.size}px`,
-    '--hud-chip-h': `${HUD.chip.height}px`,
-    '--hud-chip-min': `${HUD.chip.minWidth}px`,
-    '--hud-chip-font': `${HUD.chip.fontSize}px`,
+    '--hud-chip-h': `${HUD.chip.height}`,
+    '--hud-chip-min': `${HUD.chip.minWidth}`,
+    '--hud-chip-font': `${HUD.chip.fontSize}`,
+    '--hud-chip-label-size': HUD.layout.chipLabelSize,
     '--hud-chip-gap': `${HUD.chip.gap}px`,
     '--hud-chip-group-gap': `${HUD.chip.groupGap}px`,
     '--hud-map-size': `${panelSize}px`,
-    '--hud-title-size': `${HUD.map.titleSize}px`,
-    '--hud-legend-size': `${HUD.map.legendSize}px`,
-    '--hud-overlay-title': `${HUD.map.overlay.titleSize}px`,
-    '--hud-overlay-legend': `${HUD.map.overlay.legendSize}px`,
+    '--hud-title-size': `${HUD.map.titleSize}`,
+    '--hud-legend-size': `${HUD.map.legendSize}`,
+    '--hud-overlay-title': `${HUD.map.overlay.titleSize}`,
+    '--hud-overlay-legend': `${HUD.map.overlay.legendSize}`,
   }
 
   return (
@@ -784,6 +910,8 @@ export default function Hud({
         </div>
       </div>
 
+      {onToggleMute && <SoundButton muted={muted} onToggle={onToggleMute} />}
+
       <div className="hud-bottomleft">
         <div className="hud-stance" ref={stanceRef}>
           <StanceIcon />
@@ -819,6 +947,10 @@ export default function Hud({
           onAbout={onAbout}
           blockMode={blockMode}
           onBlockModeChange={onBlockModeChange}
+          realism={realism}
+          onRealismChange={onRealismChange}
+          muted={muted}
+          onToggleMute={onToggleMute}
         />
       )}
     </div>

@@ -6,7 +6,7 @@
 // Preallocates every array up front; update() takes positional numbers and
 // allocates nothing, so it is safe to call every frame from the game loop.
 
-import { DEBRIEF, NPC, RESULT } from './constants.js'
+import { DEBRIEF, NPC, REALISM, RESULT } from './constants.js'
 
 export function createRunLog() {
   const cap = RESULT.recorder.maxSamples
@@ -22,6 +22,7 @@ export function createRunLog() {
   const dose = new Float32Array(cap) // accumulated exposure dose (mechanics 5)
 
   const maxDoorEvents = RESULT.recorder.maxDoorEvents
+  const maxSprinklerEvents = REALISM.sprinkler.maxActiveHeads
   // Fire / smoke growth timeline for the debrief replay (one record per cell,
   // written the first time the cell ignites / crosses the smoke threshold).
   const maxTimelineCells = DEBRIEF.recorder.maxTimelineCells
@@ -84,6 +85,12 @@ export function createRunLog() {
     smokeCellX, // grid x of each cell that crossed the smoke threshold
     smokeCellY, // grid y of each cell that crossed the smoke threshold
     smokeCellTime, // round elapsed seconds when that cell first got smoky
+    // realism (V1): emergency lighting power cuts + sprinkler activations
+    zonesDarkened: 0, // zones whose normal lights cut out this round
+    sprinklersActivated: 0, // sprinkler heads that opened this round
+    sprinklerX: new Int16Array(maxSprinklerEvents), // grid x of each opened head
+    sprinklerY: new Int16Array(maxSprinklerEvents), // grid y of each opened head
+    sprinklerTimes: new Float32Array(maxSprinklerEvents), // round time each head opened
   }
 
   let count = 0 // filled sample slots
@@ -134,6 +141,9 @@ export function createRunLog() {
     events.rollCallAttempts = 0
     events.fireCells = 0
     events.smokeCells = 0
+    events.zonesDarkened = 0
+    events.sprinklersActivated = 0
+    events.sprinklerTimes.fill(0)
   }
 
   /** Called when the briefing clears and the round clock starts. */
@@ -258,6 +268,20 @@ export function createRunLog() {
     events.smokeCells = i + 1
   }
 
+  // Realism (V1) events: one-shot writes into preallocated arrays, no allocs.
+  const zoneDarkened = () => {
+    events.zonesDarkened += 1
+  }
+  const sprinklerActivated = (x, y, time) => {
+    const i = events.sprinklersActivated
+    if (i < maxSprinklerEvents) {
+      events.sprinklerX[i] = x
+      events.sprinklerY[i] = y
+      events.sprinklerTimes[i] = time
+    }
+    events.sprinklersActivated += 1
+  }
+
   /**
    * Call once per simulated frame while the round is playing.
    * Positional arguments only — no allocation in the hot path.
@@ -330,6 +354,8 @@ export function createRunLog() {
     rollCallSubmit,
     fireIgnited,
     smokeReached,
+    zoneDarkened,
+    sprinklerActivated,
     events,
     arrays: { time, x, z, stance, breath, exposure, fireDist, dose },
     get count() {

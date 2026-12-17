@@ -1040,15 +1040,26 @@ export function buildFurniture(scene, map, furnish, textures) {
         break
       }
       case 'plant': {
-        box(metal, cx, 0, cz, 0.32, 0.36, 0.32, rot, 0x6f6a63)
-        box(foliage, cx, 0.36, cz, 0.52, 0.45, 0.52, rot + 0.3, 0x2f6b3a)
-        box(foliage, cx, 0.72, cz, 0.4, 0.4, 0.4, rot + 0.9, 0x3b7f45)
-        box(foliage, cx, 1.0, cz, 0.26, 0.3, 0.26, rot + 1.6, 0x4b9450)
+        // pot + rounded leafy bush (sphere foliage blobs, never stacked boxes)
+        box(metal, cx, 0, cz, 0.32, 0.34, 0.32, rot, 0x5d5a55)
+        box(dark, cx, 0.34, cz, 0.28, 0.04, 0.28, rot, 0x34382f)
+        add(foliage, cx, 0.62, cz, 0.5, 0.5, 0.5, rot + 0.3, 0x2f6b3a)
+        add(foliage, cx + 0.07, 0.84, cz - 0.04, 0.38, 0.4, 0.38, rot + 0.9, 0x3b7f45)
+        add(foliage, cx - 0.06, 1.0, cz + 0.05, 0.28, 0.3, 0.28, rot + 1.6, 0x4b9450)
         break
       }
       case 'waterCooler': {
-        box(metal, cx, 0, cz, 0.34, 0.92, 0.34, rot, 0xc9ced3)
-        box(dark, cx, 0.92, cz, 0.28, 0.44, 0.28, rot, 0x6fa8cf)
+        // floor-standing water cooler: dull grey cabinet (matte dark pool, not
+        // the bright metal one) on a dark plinth, drip tray + hot/cold taps on
+        // the front, dull blue bottle on top with a cap
+        const front = off(0, 0.175)
+        box(dark, cx, 0.06, cz, 0.34, 0.8, 0.34, rot, 0x4d545b)
+        box(dark, cx, 0, cz, 0.38, 0.06, 0.38, rot, 0x24282d)
+        box(dark, front.x, 0.56, front.z, 0.2, 0.1, 0.03, rot, 0x1c2024)
+        box(dark, front.x - 0.06, 0.68, front.z + 0.005, 0.035, 0.08, 0.04, rot, 0x3a6f9a)
+        box(dark, front.x + 0.06, 0.68, front.z + 0.005, 0.035, 0.08, 0.04, rot, 0x9a4a3a)
+        box(dark, cx, 0.86, cz, 0.26, 0.38, 0.26, rot, 0x3d6782)
+        box(dark, cx, 1.24, cz, 0.15, 0.07, 0.15, rot, 0x4f7c98)
         break
       }
       case 'bin': {
@@ -1141,9 +1152,9 @@ export function buildFurniture(scene, map, furnish, textures) {
     screen.map((s) => ({ ...s, rot: s.rot ?? 0, color: null })),
     { cast: false, receive: false },
   )
-  // 5. plant foliage
+  // 5. plant foliage: rounded sphere blobs (unit diameter 1 → scale = size)
   makeInstanced(
-    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.SphereGeometry(0.5, 12, 9),
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }),
     foliage,
   )

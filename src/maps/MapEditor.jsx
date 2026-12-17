@@ -58,17 +58,17 @@ function edVars() {
     '--ed-toolbar-gap': `${L.toolbarGap}px`,
     '--ed-tool-pad-x': `${L.toolPadX}px`,
     '--ed-tool-pad-y': `${L.toolPadY}px`,
-    '--ed-tool-font': `${L.toolFont}px`,
-    '--ed-tool-key-font': `${L.toolKeyFont}px`,
+    '--ed-tool-font': `${L.toolFont}`,
+    '--ed-tool-key-font': `${L.toolKeyFont}`,
     '--ed-tool-radius': `${L.toolRadius}px`,
-    '--ed-chip-font': `${L.chipFont}px`,
+    '--ed-chip-font': `${L.chipFont}`,
     '--ed-chip-pad-x': `${L.chipPadX}px`,
     '--ed-chip-pad-y': `${L.chipPadY}px`,
     '--ed-stack-gap': `${L.stackGap}px`,
     '--ed-seat-ring': `${L.seatRing}px`,
     '--ed-seat-radius': `${L.seatRadius}px`,
     '--ed-exit-list-gap': `${L.exitListGap}px`,
-    '--ed-exit-list-font': `${L.exitListFont}px`,
+    '--ed-exit-list-font': `${L.exitListFont}`,
   }
 }
 

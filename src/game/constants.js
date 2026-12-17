@@ -2,6 +2,40 @@
 // Exit B — tunables. Everything you might want to feel-test lives in this file.
 // ---------------------------------------------------------------------------
 
+import { RULES, RULES_BY_ID } from '../data/rules.js'
+
+/**
+ * TYPE — the readability scale for all game UI text (HUD, HOW TO PLAY, pause,
+ * briefing, result, roll call, debrief, About, editor, picker, F3 overlay).
+ * One place to tune every text size. Each value is a CSS clamp(): the minimum
+ * is the size at 1280 px wide, it scales with vw up to the maximum at 1920 px,
+ * and never drops below the minimum on small screens.
+ *   caption — secondary captions, hints, key hints      (≥ 12 px)
+ *   label   — labels, chips, buttons, status lines      (≥ 14 px)
+ *   body    — body copy and paragraphs                  (≥ 15 px)
+ *   heading — section headings                          (≥ 20 px)
+ *   title   — panel titles                              (≥ 30 px)
+ *   display — the big HOW TO PLAY title
+ *   rule    — golden rule lines (Barlow Condensed)
+ *   chip    — keycap letters
+ *   keyHeight — keycap height
+ *   hudTimer / score — the big numbers
+ */
+export const TYPE = {
+  caption: 'clamp(12px, calc(4px + 0.625vw), 18px)',
+  label: 'clamp(14px, calc(4px + 0.78vw), 21px)',
+  body: 'clamp(15px, calc(4px + 0.86vw), 23px)',
+  heading: 'clamp(20px, calc(4px + 1.25vw), 32px)',
+  title: 'clamp(30px, calc(6px + 1.875vw), 48px)',
+  display: 'clamp(34px, calc(8px + 2.03vw), 52px)',
+  rule: 'clamp(22px, calc(8px + 1.1vw), 34px)',
+  chip: 'clamp(14px, calc(3px + 0.86vw), 20px)',
+  keyHeight: 'clamp(26px, calc(14px + 0.9vw), 36px)',
+  hudTimer: 'clamp(60px, calc(22px + 2.97vw), 96px)',
+  score: 'clamp(56px, calc(16px + 3.1vw), 96px)',
+  headline: 'clamp(52px, calc(22px + 2.35vw), 84px)',
+}
+
 /** Player movement, look and camera feel. */
 export const PLAYER = {
   eyeHeight: 1.6, // metres off the floor
@@ -679,9 +713,11 @@ export const NPC = {
     replanSeconds: 1.0, // re-plan about once per second (or when the fire map changes)
     smokeAvoidThreshold: 0.25, // avoid cells with smoke above this when an alternative exists
     waypointRadius: 0.16, // cells: close enough to a waypoint to advance to the next
-    millRadius: 0.38, // cells: wander radius while milling near a blockage
-    millHz: 0.45, // pacing loops per second while milling
-    millSpeedFactor: 0.55, // walking speed multiplier while milling
+    millRadius: 0.3, // cells: worried shuffle radius while hesitating near a blockage
+    millHz: 0.32, // shuffle cycles per second while hesitating (small, never a lap)
+    millSpeedFactor: 0.55, // walking speed multiplier while hesitating
+    exitSwitchMargin: 2.5, // cells: a new exit must beat the current target by this much (no flip-flop)
+    maxCellEntries: 6, // test guard: nobody should re-enter the same cell more often than this in 60 s
     separationRadius: 0.62, // cells: NPCs push apart inside this distance
     separationStrength: 1.4, // cells/s of push-apart steering
   },
@@ -697,8 +733,9 @@ export const NPC = {
   },
 
   follower: {
-    timeoutSeconds: 20, // long timeout: milling followers redirect to another exit after this
-    retrySeconds: 0.5, // how often a milling follower retries the blocked route
+    timeoutSeconds: 20, // long timeout: hesitating followers redirect to another exit after this
+    retrySeconds: 0.5, // how often a hesitating follower retries the blocked route
+    smokeRedirectSeconds: 1.0, // seconds in thick smoke before giving up the usual exit
   },
 
   doubter: {
@@ -728,7 +765,7 @@ export const NPC = {
   },
 
   bubble: {
-    maxAlive: 6, // pooled speech-bubble sprites (one per NPC at most)
+    maxAlive: 6, // pooled speech-bubble slots (one per NPC at most) in one atlas
     maxDistance: 8, // cells: only shown when the NPC is within this distance of the player
     fadeSeconds: 0.25, // fade in / out time
     doubtSeconds: 3.2, // how long "Probably just a drill..." stays up
@@ -737,13 +774,57 @@ export const NPC = {
     habitGap: 0.7, // pause before the next habit line
     alertSeconds: 1.6, // "Fire?!" line
     evacSeconds: 2.2, // evacuation line
-    standingHeight: 2.06, // metres above the floor for the bubble centre
-    seatedHeight: 1.76,
-    downHeight: 1.52,
-    canvasWidth: 512,
-    canvasHeight: 96,
-    spriteHeight: 0.42, // metres, world height of the bubble sprite
-    fontSize: 30, // px in the 512×96 canvas
+    standingHeight: 2.02, // metres above the floor for the bubble tail tip (standing)
+    seatedHeight: 1.72, // seated at a desk
+    downHeight: 1.3, // collapsed
+    wheelHeight: 1.62, // seated in the wheelchair
+    // Bubble atlas: one row per pooled slot, drawn to a canvas sized to the
+    // measured text and word-wrapped so text is never clipped.
+    atlasCellW: 640, // px, one bubble cell width in the atlas
+    atlasCellH: 184, // px, one bubble cell height (box + tail)
+    fontSize: 38, // px, bubble text (JetBrains Mono 600)
+    lineHeight: 46, // px between wrapped lines
+    maxTextWidth: 560, // px, wrap width before the text box (never wider than cell - 2*edgePad - 2*padX)
+    padX: 26, // px, horizontal padding inside the bubble box
+    padY: 18, // px, vertical padding inside the bubble box
+    radius: 20, // px, rounded corner radius
+    tail: 16, // px, pointer tail height below the box
+    edgePad: 10, // px, margin kept free around the bubble inside its cell
+    borderWidth: 4, // px, bubble outline
+    spriteHeight: 0.38, // metres, bubble height at the reference distance
+    refDistance: 3.2, // cells: distance at which spriteHeight applies
+    minScale: 0.8, // size multiplier at very close range
+    maxScale: 1.65, // size multiplier at maxDistance (stays readable, not huge)
+    forwardOffset: 0.35, // metres the bubble floats toward the player
+  },
+
+  // Seeded per-person appearance (npcLook.js generateAppearance). All muted
+  // and realistic so people read naturally under the warm/dim scene lighting.
+  appearance: {
+    seed: 0x5eed1a, // mixed with each person's rngSeed
+    heights: [0.93, 1.06], // body height scale range (nominal 1.72 m)
+    builds: [0.9, 1.1], // shoulder/hip width scale range
+    skinTones: [0x8d5f45, 0xb07a5c, 0xc99b7a, 0xdfb391, 0x6b4632, 0xd0a27c], // 6 muted skin tones
+    hairStyles: ['short', 'long', 'tied', 'scarf', 'turban', 'bald'],
+    hairColors: [0x17120f, 0x2a1d14, 0x4a3320, 0x6b5335, 0x8a8680, 0x3a3a3c],
+    scarfColors: [0x7a4b4b, 0x4b6a7a, 0x6a5a7a, 0x4f6d55, 0x8a7650], // scarf / turban colours
+    shirtStyles: ['short', 'long', 'kurta', 'formal'],
+    trouserStyles: ['trousers', 'trousers', 'skirt', 'skirtLong', 'shorts'],
+    trouserColors: [0x23272e, 0x2e3440, 0x3b3a36, 0x1f2a33, 0x40322c, 0x2b2f36],
+    skirtColors: [0x3b4a5a, 0x5a4a5a, 0x4a5a4a, 0x5a5244, 0x34404a],
+    shoeColors: [0x15171a, 0x2b2118, 0x3a3f46],
+    bagColors: [0x3a3f46, 0x4a3b2e, 0x2c3a4a, 0x4a4a3a],
+    lanyardColors: [0x3d6fa8, 0xa83d4a, 0x3d8f6a, 0x8a6a3d],
+    accessoryChance: {
+      glasses: 0.32, // chance of glasses
+      lanyard: 0.45, // chance of a lanyard + ID card
+      backpack: 0.28, // chance of a backpack
+      shoulderBag: 0.22, // chance of a shoulder bag (only when no backpack)
+    },
+    carryChance: 0.45, // non-doubter coworkers who grab a bag on the way out (visual only)
+    eyeColor: 0x15171a, // eyes / brows
+    mouthColor: 0x5a2e2a, // mouth line
+    idCardColor: 0xe6e8e6, // lanyard ID card
   },
 
   // Fixed name pool — the first `count` shuffled names are used, deterministic per map.
@@ -761,33 +842,83 @@ export const NPC = {
   // Flat muted shirt colours (one per NPC, all different).
   shirts: [0x4f6d8a, 0x7a5a4a, 0x56705a, 0x6f5f7a, 0x8a7650, 0x4a6a6a, 0x8a5a5a, 0x5c6470],
 
+  // Body proportions (friendly capsule-and-sphere figure, nominal 1.65 m,
+  // ~6.5 heads tall: rounded, readable, slightly stylised, short thick neck)
+  // and animation tunables for the instanced figure built in npcPose.js /
+  // npcVisuals.js.
   look: {
-    torsoRadius: 0.16, // metres, capsule radius
-    torsoLength: 0.36, // metres, capsule cylinder part (total height = length + 2r = 0.68)
-    headRadius: 0.13, // metres
-    legRadius: 0.062,
-    legLength: 0.78, // metres, hip to foot
-    armRadius: 0.048,
-    armLength: 0.56,
-    hipHeight: 0.84, // standing hip height (leg length + clearance)
-    sitHipHeight: 0.5, // seated / collapsed hip height
-    shoulderSpread: 0.215, // metres, arm offset from centre
-    legSpread: 0.085, // metres, leg offset from centre
+    height: 1.65, // metres, nominal standing height before per-person heightScale
+    headRadius: 0.125, // metres (head diameter 0.25 → friendly, slightly large head)
+    neckLength: 0.035, // metres of visible neck between torso top and head (short)
+    neckRadius: 0.078, // metres, thick neck capsule radius
+    torsoHeight: 0.52, // metres, hip to shoulder
+    torsoTopRadius: 0.2, // metres, shoulder width radius (rounded tapered torso)
+    torsoBottomRadius: 0.165, // metres, waist radius (rounded profile ~0.86×top)
+    shoulderSpread: 0.225, // metres, arm offset from centre
+    hipSpread: 0.085, // metres, leg offset from centre
+    upperArmLength: 0.27, // metres, shoulder to elbow
+    forearmLength: 0.25, // metres, elbow to wrist
+    handRadius: 0.055, // metres, small sphere hand
+    armRadius: 0.06, // metres, sleeve radius (rounded, not stick-thin)
+    thighLength: 0.43, // metres, hip to knee
+    shinLength: 0.43, // metres, knee to ankle
+    legRadius: 0.075, // metres, trouser leg radius
+    shoeHeight: 0.09, // metres (rounded sphere shoe height)
+    shoeWidth: 0.15, // metres (rounded sphere shoe width)
+    shoeLength: 0.26, // metres (rounded sphere shoe length)
+    hipHeight: 0.86, // metres, standing hip joint height (shoes sit on the floor)
+    sitHipHeight: 0.48, // metres, seated hip height on a chair
+    chairSeatHeight: 0.46, // metres, chair seat top
+    chairWidth: 0.42, // metres, seat / backrest width
+    chairBackHeight: 0.42, // metres, backrest height above the seat
+    wheelRadius: 0.3, // metres, wheelchair wheel
+    // seated / collapsed leg + arm poses
+    sitThigh: 1.5, // radians, thighs horizontal on the chair
+    sitKnee: 1.5, // radians, shins vertical, feet on the floor
+    sitUpperArm: 0.68, // radians, upper arms angled down/forward to the desk
+    sitElbow: 0.98, // radians, forearms horizontal, hands on the keyboard
+    sitLean: 0.08, // radians forward lean while seated at a desk
+    downHipHeight: 0.15, // metres, hip height collapsed on the floor
+    downThigh: 1.5, // radians, legs stretched out along the floor
+    downKnee: 0.25, // radians, slight knee bend
+    downLean: 0.72, // radians forward slump when NOT RESPONDING
+    wheelHipHeight: 0.54, // metres, seated in the wheelchair
+    wheelThigh: 1.4, // radians, thighs on the wheelchair seat
+    wheelKnee: 1.28, // radians, shins down to the footrest
+    // animation
     legSwing: 0.55, // radians, walk-cycle leg swing
-    armSwing: 0.38, // radians, walk-cycle arm swing
-    walkPhaseRate: 5.2, // radians of walk cycle per metre walked
+    armSwing: 0.42, // radians, walk-cycle arm swing (confident followers use ×1.25)
+    confidentSwing: 1.25, // stride/arm multiplier for "heading for the usual way"
+    walkPhaseRate: 5.2, // radians of walk cycle per metre walked (kept: npc.js reads it)
     bobHeight: 0.035, // metres of body bob per step
-    slump: 0.55, // radians forward lean when NOT RESPONDING
-    sitLean: 0.06, // radians forward lean while seated at a desk
-    coughShake: 0.025, // metres of head jitter while coughing
-    skin: 0x9c7a63, // muted skin tone
-    trousers: 0x23272e, // dark trousers / shoes
+    hipTwist: 0.09, // radians of hip / shoulder counter-rotation per step
+    kneeBend: 0.75, // radians, max knee flex during the swing phase
+    elbowBend: 0.28, // radians, resting elbow bend while walking
+    turnRate: 9, // radians/s rendered yaw follows npc.yaw (turning in place)
+    headTurnRate: 6.5, // 1/s smoothing of head look-at (short smooth delay)
+    headMaxYaw: 1.05, // radians, head look-at clamp either side
+    slump: 0.5, // radians forward lean when NOT RESPONDING (legacy alias)
+    standSeconds: 0.45, // seconds to blend from seated to standing before walking
+    sitDownRate: 5, // 1/s rate to settle back onto a chair
+    walkBlendRate: 7, // 1/s rate to fade the walk cycle in/out (no leg snap)
+    smokeHunch: 0.24, // extra forward lean in smoke (hunched, slower gait)
+    smokeStride: 0.72, // stride/arm multiplier in smoke
+    coughShake: 0.02, // metres of head jitter while coughing
+    stumbleSeconds: 0.45, // seconds of stumble animation after a bump
+    stumbleLean: 0.38, // radians of forward lurch when bumped
+    typingSpeed: 7.5, // rad/s hand typing idle
+    lookAroundHz: 0.13, // slow idle head glances per second
+    // materials (emissive lift is tinted by the per-instance colour in npcVisuals)
     roughness: 0.9,
     metalness: 0,
-    emissiveIntensity: 0.05, // tiny lift so figures read in dark rooms
-    bubbleBg: 'rgba(8, 12, 18, 0.88)',
-    bubbleBorder: '#8FB3C7',
-    bubbleText: '#EAF3F8',
+    emissiveIntensity: 0.07, // tiny tinted lift so figures read in dark rooms
+    skinEmissive: 0.16, // small tinted emissive lift for skin so faces read in dark rooms
+    hairEmissive: 0.06,
+    faceEmissive: 0.45, // faces are unlit-ish so expressions read
+    // speech bubble
+    bubbleBg: 'rgba(8, 12, 18, 0.94)',
+    bubbleBorder: '#9FC2D6',
+    bubbleText: '#F2F8FC',
     bubbleFont: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
   },
 
@@ -826,11 +957,13 @@ export const REFUGE = {
     candidatePool: 4, // seeded pick from the top N scored cells (deterministic)
     shirt: 0xa66a8a, // distinct muted shirt colour for the helper (not in NPC.shirts)
     speedFactor: 0.5, // helper walk speed = NPC.speed × this (slow: wheelchair)
+    canWalk: false, // the helper in this game is a wheelchair user (refuge, never stairs/lifts)
     promptDistance: 1.6, // cells: [H] HELP COWORKER shows within this distance
     followDistance: 1.8, // cells: helper stops about this far behind the player
     guideDistance: 5, // cells: player farther ahead than this -> helper stops: "Wait for me!"
     resumeDistance: 3.5, // cells: player back within this -> helper resumes following
     playerSlowFactor: 0.88, // player walk speed multiplier while guiding the helper
+    playerPaceFactor: 1.08, // while guiding, player top speed = helper speed × this (walk together)
     smokeExposureMultiplier: 1.6, // helper exposure + smoke timer build this much faster
     refugeRadius: 0.9, // cells: helper within this of the refuge centre has reached it
     playerNearRefuge: 3, // cells: player must be within this of the refuge for SHELTERED
@@ -903,8 +1036,8 @@ export const REFUGE = {
     backdrop: 'rgba(4, 6, 9, 0.78)', // roll call overlay dim
     border: 'rgba(143, 179, 199, 0.32)', // 1 px steel panel line
     steel: '#8FB3C7', // chrome text
-    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary text
-    steelFaint: 'rgba(143, 179, 199, 0.22)', // hairlines / option borders
+    steelDim: 'rgba(170, 199, 217, 0.84)', // secondary text (raised contrast)
+    steelFaint: 'rgba(143, 179, 199, 0.34)', // hairlines / option borders
     green: '#3DFF8F', // correct / primary
     greenBg: 'rgba(61, 255, 143, 0.08)',
     greenBgHover: 'rgba(61, 255, 143, 0.16)',
@@ -914,18 +1047,18 @@ export const REFUGE = {
   },
 
   layout: {
-    panelWidth: 560, // px, max roll call panel width
-    panelPad: 24, // px
+    panelWidth: 680, // px, max roll call panel width
+    panelPad: 28, // px
     notch: 8, // px, clipped corner
     bracket: 10, // px, corner bracket length
     bracketInset: 6, // px
-    kickerSize: 10, // px
-    titleSize: 40, // px, WHO IS MISSING? (Barlow Condensed)
-    bodySize: 11, // px
-    smallSize: 9, // px
-    rowSize: 12, // px, coworker names
-    optionSize: 9, // px, WHERE? options
-    buttonSize: 11, // px
+    kickerSize: TYPE.caption, // ≥ 12 px
+    titleSize: TYPE.title, // WHO IS MISSING? (Barlow Condensed)
+    bodySize: TYPE.body, // ≥ 15 px
+    smallSize: TYPE.caption, // ≥ 12 px
+    rowSize: TYPE.label, // coworker names (≥ 14 px)
+    optionSize: TYPE.label, // WHERE? options (≥ 14 px)
+    buttonSize: TYPE.label, // ≥ 14 px
     fadeIn: 0.35, // seconds
   },
 
@@ -952,9 +1085,10 @@ export const HUD = {
   layout: {
     margin: 16, // px, inset of the HUD and minimap from the screen corners
     stackGap: 7, // px between the top-left readouts
-    timerSize: 60, // px, the big countdown (Barlow Condensed)
-    statusSize: 12, // px, the one status line
-    labelSize: 9, // px, BREATH, floor, chip labels
+    timerSize: TYPE.hudTimer, // the big countdown (Barlow Condensed)
+    statusSize: TYPE.label, // the one status line
+    labelSize: TYPE.label, // BREATH, floor, stance, team title (≥ 14 px)
+    chipLabelSize: TYPE.caption, // key-chip captions (secondary, ≥ 12 px)
     barHeight: 8, // px, breath bar height
     barGap: 2, // px between breath segments
     notch: 8, // px, clipped corner size on panels
@@ -964,8 +1098,8 @@ export const HUD = {
 
   colors: {
     steel: '#8FB3C7', // UI chrome: labels, compass, keycaps, panel lines
-    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary chrome text
-    steelFaint: 'rgba(143, 179, 199, 0.22)', // hairlines, chip borders
+    steelDim: 'rgba(170, 199, 217, 0.84)', // secondary chrome text (raised contrast)
+    steelFaint: 'rgba(143, 179, 199, 0.32)', // hairlines, chip borders
     green: '#3DFF8F', // safe / open exit / normal readouts
     amber: '#FFB020', // caution
     red: '#FF3B3B', // danger / blocked exit / failure
@@ -1012,15 +1146,15 @@ export const HUD = {
   },
 
   compass: {
-    width: 360, // px, strip width (also capped to 36vw in CSS)
-    height: 34, // px, strip height
+    width: 400, // px, strip width (also capped to 36vw in CSS)
+    height: 44, // px, strip height
     spanDeg: 150, // degrees of heading shown across the strip
     tickDeg: 15, // minor tick spacing, degrees
     majorDeg: 45, // medium tick spacing, degrees
     cardinalDeg: 90, // N E S W spacing, degrees
-    labelSize: 11, // px, cardinal letters
-    exitSize: 11, // px, exit letters
-    markerY: 12, // px from top for exit bearing markers
+    labelSize: 14, // px, cardinal letters (canvas px, ≥ 14)
+    exitSize: 14, // px, exit letters
+    markerY: 18, // px from top for exit bearing markers
     tickLength: 4, // px, minor tick
     majorLength: 7, // px, 45° tick
     cardinalLength: 10, // px, N/E/S/W tick
@@ -1038,7 +1172,7 @@ export const HUD = {
   },
 
   stance: {
-    size: 30, // px, icon box height (width follows the SVG aspect)
+    size: 38, // px, icon box height (width follows the SVG aspect)
     standing: 'STANDING',
     crouched: 'CROUCHED',
   },
@@ -1057,11 +1191,11 @@ export const HUD = {
     { keys: ['ESC'], label: 'PAUSE', enabled: true },
   ],
   chip: {
-    height: 20, // px, keycap height
-    minWidth: 20, // px, keycap minimum width
-    fontSize: 9, // px, keycap lettering
-    gap: 3, // px between keys in a group
-    groupGap: 10, // px between chip groups
+    height: TYPE.keyHeight, // keycap height
+    minWidth: TYPE.keyHeight, // keycap minimum width
+    fontSize: TYPE.chip, // keycap lettering (≥ 14 px)
+    gap: 4, // px between keys in a group
+    groupGap: 12, // px between chip groups
   },
 
   prompt: {
@@ -1077,6 +1211,7 @@ export const HUD = {
       evacuating: 'EVACUATING',
       safe: 'SAFE',
       help: 'NEEDS HELP',
+      following: 'FOLLOWING YOU',
       sheltered: 'SHELTERED',
       silent: 'NOT RESPONDING',
     },
@@ -1086,6 +1221,7 @@ export const HUD = {
       evacuating: '#3DFF8F',
       safe: '#3DFF8F',
       help: '#FFB020',
+      following: '#3DFF8F',
       sheltered: '#3DFF8F',
       silent: '#FF3B3B',
     },
@@ -1127,8 +1263,8 @@ export const HUD = {
     breakpoint: 600, // px viewport width
     title: 'EVACUATION PLAN',
     legend: 'YOU ARE HERE',
-    titleSize: 9, // px, mono title
-    legendSize: 8, // px, legend text
+    titleSize: TYPE.caption, // mono title (≥ 12 px)
+    legendSize: TYPE.caption, // legend text (≥ 12 px)
     inset: 6, // px between the canvas edge and the map
     realModeSeconds: 10, // REAL mode: minimap switches off after this many elapsed seconds
     storageKey: 'exitb.mapMode', // localStorage key: 'training' | 'real' (default training)
@@ -1180,11 +1316,11 @@ export const HUD = {
 
     // large Tab overlay (the posted wall map)
     overlay: {
-      titleSize: 14, // px
-      legendSize: 10, // px
+      titleSize: TYPE.heading, // large map overlay title
+      legendSize: TYPE.caption, // legend text (≥ 12 px)
       calloutText: 'YOU ARE HERE',
-      calloutSize: 11, // px
-      calloutOffset: 26, // px from the player marker to the callout box
+      calloutSize: 14, // canvas px, callout label (≥ 14 px)
+      calloutOffset: 28, // px from the player marker to the callout box
       closeHint: 'TAB / ESC TO CLOSE',
     },
   },
@@ -1259,15 +1395,15 @@ export const RESULT = {
     briefingBackdrop: 'rgba(4, 6, 9, 0.94)', // dark briefing overlay
     briefingLine1: '#8FB3C7', // steel: where you are
     briefingLine2: '#FF3B3B', // alarm red: what just happened
-    briefingFloor: 'rgba(143, 179, 199, 0.6)', // steel-dim floor label
-    briefingHint: 'rgba(143, 179, 199, 0.3)', // faint skip hint
+    briefingFloor: 'rgba(170, 199, 217, 0.84)', // floor label (raised contrast)
+    briefingHint: 'rgba(170, 199, 217, 0.62)', // skip hint (raised contrast)
     backdrop: 'rgba(4, 6, 9, 0.78)', // result dim over the frozen last frame
     panel: 'rgba(8, 12, 18, 0.94)', // result panel backing
     border: 'rgba(143, 179, 199, 0.32)', // 1 px steel panel line
     bracket: '#8FB3C7', // corner bracket colour
     steel: '#8FB3C7', // chrome text
-    steelDim: 'rgba(143, 179, 199, 0.6)', // labels
-    steelFaint: 'rgba(143, 179, 199, 0.22)', // hairlines, button borders
+    steelDim: 'rgba(170, 199, 217, 0.84)', // labels (raised contrast)
+    steelFaint: 'rgba(143, 179, 199, 0.32)', // hairlines, button borders
     steelBg: 'rgba(143, 179, 199, 0.05)', // secondary button fill
     steelBgHover: 'rgba(143, 179, 199, 0.12)', // secondary button hover fill
     steelHover: '#e6f1f7', // secondary button hover text
@@ -1283,21 +1419,21 @@ export const RESULT = {
   },
 
   layout: {
-    panelWidth: 460, // px, max result panel width
-    panelPad: 26, // px, result panel inner padding
+    panelWidth: 680, // px, max result panel width (three equal one-line buttons fit)
+    panelPad: 30, // px, result panel inner padding
     notch: 8, // px, clipped corner size on the panel
     bracket: 10, // px, corner bracket length
     bracketInset: 6, // px, corner bracket inset from the panel edge
-    headlineSize: 68, // px, ESCAPED / FAILED (Barlow Condensed)
-    reasonSize: 13, // px, one reason line (mono)
-    statLabelSize: 9, // px, stat captions
-    statValueSize: 26, // px, stat numbers (Barlow Condensed)
-    buttonSize: 11, // px, button lettering
-    keySize: 8, // px, keyboard hint on buttons
-    briefingLine1Size: 15, // px, "YOU ARE AT YOUR DESK."
-    briefingLine2Size: 22, // px, "THE FIRE ALARM JUST WENT OFF."
-    briefingFloorSize: 10, // px, floor label
-    briefingHintSize: 8, // px, skip hint
+    headlineSize: TYPE.headline, // ESCAPED / FAILED (Barlow Condensed)
+    reasonSize: TYPE.body, // one reason line (mono)
+    statLabelSize: TYPE.caption, // stat captions (≥ 12 px)
+    statValueSize: TYPE.heading, // stat numbers (Barlow Condensed)
+    buttonSize: TYPE.label, // button lettering (≥ 14 px)
+    keySize: TYPE.caption, // keyboard hint on buttons (≥ 12 px)
+    briefingLine1Size: TYPE.body, // "YOU ARE AT YOUR DESK."
+    briefingLine2Size: TYPE.heading, // "THE FIRE ALARM JUST WENT OFF."
+    briefingFloorSize: TYPE.label, // floor label (≥ 14 px)
+    briefingHintSize: TYPE.caption, // skip hint (≥ 12 px)
   },
 }
 
@@ -1571,8 +1707,8 @@ export const MAPREAD = {
     panel: 'rgba(8, 12, 18, 0.86)', // panel backing
     panelBorder: 'rgba(143, 179, 199, 0.32)', // 1 px steel panel line
     steel: '#8FB3C7', // chrome: labels, brackets, buttons
-    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary text
-    steelFaint: 'rgba(143, 179, 199, 0.22)', // hairlines, drop-zone border
+    steelDim: 'rgba(170, 199, 217, 0.84)', // secondary text (raised contrast)
+    steelFaint: 'rgba(143, 179, 199, 0.34)', // hairlines, drop-zone border
     green: '#3DFF8F', // ready / exits / seat / primary action
     amber: '#FFB020', // warnings, doors
     red: '#FF3B3B', // errors
@@ -1624,15 +1760,15 @@ export const MAPREAD = {
   },
 
   layout: {
-    panelMax: 980, // px, max panel width
+    panelMax: 1120, // px, max panel width
     panelPad: 28, // px
     gutter: 20, // px, page side gutter
     gap: 14, // px
-    titleSize: 30, // px
-    bodySize: 12, // px
-    labelSize: 9, // px
-    buttonSize: 11, // px
-    issueSize: 11, // px
+    titleSize: TYPE.title, // TRACE YOUR PLAN / result title
+    bodySize: TYPE.body, // body copy (≥ 15 px)
+    labelSize: TYPE.caption, // small labels (≥ 12 px)
+    buttonSize: TYPE.label, // buttons (≥ 14 px)
+    issueSize: TYPE.caption, // issues list (≥ 12 px)
     panelRadius: 14, // px
   },
 }
@@ -1799,9 +1935,9 @@ export const TRACE = {
     previewMax: 560, // px, max edge of the straighten / mask preview canvases
     panelPad: 14, // px, inner panel padding
     gap: 14, // px
-    labelSize: 9, // px
-    bodySize: 11, // px
-    sliderHeight: 18, // px
+    labelSize: TYPE.caption, // ≥ 12 px
+    bodySize: TYPE.body, // ≥ 15 px
+    sliderHeight: 22, // px
   },
 }
 
@@ -1907,7 +2043,7 @@ export const EDITOR = {
     toolActiveBg: 'rgba(61, 255, 143, 0.12)', // selected tool fill
     toolActiveBorder: '#3DFF8F', // selected tool border
     toolActiveText: '#3DFF8F', // selected tool label
-    toolKey: 'rgba(143, 179, 199, 0.55)', // shortcut key letter on tools
+    toolKey: 'rgba(170, 199, 217, 0.82)', // shortcut key letter on tools (raised contrast)
     chipBg: 'rgba(8, 12, 18, 0.7)', // inactive building-type chip fill
     chipBorder: 'rgba(143, 179, 199, 0.4)', // inactive chip border
     chipText: '#8FB3C7', // inactive chip label
@@ -1939,21 +2075,21 @@ export const EDITOR = {
 
   layout: {
     toolbarGap: 6, // px between tool buttons
-    toolPadX: 10, // px tool button horizontal padding
-    toolPadY: 7, // px tool button vertical padding
-    toolFont: 10, // px tool label size
-    toolKeyFont: 8, // px shortcut key size
+    toolPadX: 12, // px tool button horizontal padding
+    toolPadY: 9, // px tool button vertical padding
+    toolFont: TYPE.label, // tool label size (≥ 14 px)
+    toolKeyFont: TYPE.caption, // shortcut key size (≥ 12 px)
     toolRadius: 4, // px tool button corner radius
-    chipFont: 9, // px building-type chip label
-    chipPadX: 12, // px chip horizontal padding
-    chipPadY: 7, // px chip vertical padding
-    stackGap: 10, // px between editor sections (chips, toolbar, canvas)
+    chipFont: TYPE.label, // building-type chip label (≥ 14 px)
+    chipPadX: 14, // px chip horizontal padding
+    chipPadY: 9, // px chip vertical padding
+    stackGap: 12, // px between editor sections (chips, toolbar, canvas)
     canvasMax: 560, // px editor canvas max edge
     seatRing: 8, // px ring radius around a seat marker
     seatRadius: 3, // px seat dot
-    exitListGap: 4, // px between exit list rows
-    exitListFont: 10, // px exit list text
-    sampleThumb: 132, // px sample card thumbnail square
+    exitListGap: 6, // px between exit list rows
+    exitListFont: TYPE.label, // exit list text (≥ 14 px)
+    sampleThumb: 148, // px sample card thumbnail square
     sampleThumbPad: 6, // px padding inside the thumbnail
   },
 
@@ -2087,62 +2223,73 @@ export const DEBRIEF = {
       done: 'DONE',
       missed: 'MISSED',
       na: 'NOT APPLICABLE',
+      // Every item names the rule it checks (`ruleId`, see src/data/rules.js)
+      // and copies that rule's `why` so the debrief and landing never drift.
       items: {
         move: {
+          ruleId: 'move',
           label: 'MOVED RIGHT AFTER THE ALARM',
-          why: 'Every alarm is real; waiting costs minutes you do not have.',
+          why: RULES_BY_ID.move.why,
           movedAfter: (s) => `You moved after ${s} s.`,
           stoodStill: (s) => `You stood still for ${s} s after the alarm.`,
           neverMoved: 'You never moved after the alarm.',
         },
         smokeRoute: {
+          ruleId: 'avoidSmoke',
           label: 'TOOK A ROUTE THAT AVOIDED SMOKE WHERE ONE EXISTED',
-          why: 'Smoke is the main killer, not flames.',
+          why: RULES_BY_ID.avoidSmoke.why,
           share: (pct) => `${pct}% of the way you were in smoke.`,
         },
         crouch: {
+          ruleId: 'crouch',
           label: 'CROUCHED WHEN IN SMOKE',
-          why: 'Cleaner air is near the floor.',
+          why: RULES_BY_ID.crouch.why,
           detail: (c, s) => `Crouched ${c} s, stood ${s} s in smoke.`,
           na: 'You were never in smoke.',
         },
         felt: {
+          ruleId: 'door',
           label: 'FELT DOORS BEFORE OPENING THEM',
-          why: 'Test with the back of your hand; a hot door means use another way.',
+          why: RULES_BY_ID.door.why,
           detail: (f, o) => `Felt ${f} ${f === 1 ? 'door' : 'doors'}, opened ${o}.`,
           na: 'You did not open any doors.',
         },
         hotDoor: {
+          ruleId: 'door',
           label: 'DID NOT OPEN A HOT DOOR',
-          why: 'It lets smoke and fire into your escape route.',
+          why: RULES_BY_ID.door.why,
           detail: (n) => `Opened ${n} hot ${n === 1 ? 'door' : 'doors'}.`,
           done: 'No hot doors opened.',
           na: 'No doors on this map.',
         },
         closedBehind: {
+          ruleId: 'closeDoors',
           label: 'CLOSED DOORS BEHIND YOU',
-          why: 'A closed door slows fire and smoke.',
+          why: RULES_BY_ID.closeDoors.why,
           detail: (n) => `Closed ${n} ${n === 1 ? 'door' : 'doors'} behind you.`,
           none: 'You did not close a door behind you.',
           na: 'You did not open any doors.',
         },
         lift: {
+          ruleId: 'lift',
           label: 'DID NOT USE THE LIFT',
-          why: 'Lifts can stop or open onto the fire.',
+          why: RULES_BY_ID.lift.why,
           used: 'You took the lift.',
           done: 'You stayed out of the lift.',
           na: 'No lift on this map.',
         },
         belongings: {
+          ruleId: 'belongings',
           label: 'DID NOT STOP FOR BELONGINGS',
-          why: 'Things can be replaced, you cannot.',
+          why: RULES_BY_ID.belongings.why,
           grabbed: 'You stopped for your laptop and bag.',
           done: 'You left your belongings behind.',
           na: 'Nothing to grab on this map.',
         },
         warned: {
+          ruleId: 'warn',
           label: 'WARNED OTHERS',
-          why: 'Alert people as you leave.',
+          why: RULES_BY_ID.warn.why,
           detail: (shouts, alerted) =>
             `Shouted ${shouts} ${shouts === 1 ? 'time' : 'times'}, alerted ${alerted} ${alerted === 1 ? 'coworker' : 'coworkers'}.`,
           none: 'You did not warn anyone.',
@@ -2150,29 +2297,34 @@ export const DEBRIEF = {
           na: 'No coworkers on this map.',
         },
         assembly: {
+          ruleId: 'assembly',
           label: 'WENT TO THE ASSEMBLY POINT AND STAYED OUT',
-          why: 'Do not go back in until responders say it is safe.',
+          why: RULES_BY_ID.assembly.why,
           done: 'You reached the assembly point and stayed out.',
           reentered: 'You went back into the building.',
           failed: 'You did not reach the assembly point.',
         },
         crowd: {
+          ruleId: 'twoWays',
           label: 'DID NOT FOLLOW THE CROWD TO THE BLOCKED EXIT',
-          why: 'Know your second way out.',
+          why: RULES_BY_ID.twoWays.why,
           walked: 'You walked toward your blocked usual exit.',
           otherWay: 'You went the other way.',
           na: 'Your usual exit was not close to your desk.',
         },
         helped: {
+          ruleId: 'help',
           label: 'Helped the coworker who needed help and took them to the area of refuge',
-          why: 'People who cannot leave alone should wait in an area of refuge, and someone must tell responders where they are.',
+          why: RULES_BY_ID.help.why,
           done: 'You guided them to the area of refuge.',
+          doneSafe: 'You guided them out to the assembly point.',
           missed: 'You did not get them to the area of refuge.',
           na: 'No coworker needed help on this map.',
         },
         rollCall: {
+          ruleId: 'assembly',
           label: 'Reported who was missing and where',
-          why: 'Responders risk their lives searching for anyone who is unaccounted for.',
+          why: RULES_BY_ID.assembly.why,
           done: 'You reported who was missing and where (100% correct).',
           partial: (pct, earned, total) =>
             `Roll call: ${pct}% correct (${earned} of ${total} answers).`,
@@ -2256,15 +2408,15 @@ export const DEBRIEF = {
   },
 
   colors: {
-    backdrop: 'rgba(4, 6, 9, 0.92)', // debrief overlay dim
+    backdrop: 'rgba(5, 7, 10, 0.985)', // debrief overlay: the 3D view behind is effectively hidden
     panel: 'rgba(8, 12, 18, 0.94)', // panel backing
     panelAlt: 'rgba(8, 12, 18, 0.7)', // inner panel / card backing
     border: 'rgba(143, 179, 199, 0.32)', // 1 px steel panel line
     hairline: 'rgba(143, 179, 199, 0.16)', // row separators
     bracket: '#8FB3C7', // corner brackets
     steel: '#8FB3C7', // chrome text
-    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary text
-    steelFaint: 'rgba(143, 179, 199, 0.24)', // faint text / button borders
+    steelDim: 'rgba(170, 199, 217, 0.84)', // secondary text (raised contrast)
+    steelFaint: 'rgba(170, 199, 217, 0.66)', // small labels (raised contrast)
     steelBg: 'rgba(143, 179, 199, 0.05)', // secondary button fill
     steelBgHover: 'rgba(143, 179, 199, 0.12)', // secondary button hover
     steelHover: '#e6f1f7', // secondary button hover text
@@ -2313,6 +2465,7 @@ export const DEBRIEF = {
       fireGlow: 'rgba(255, 106, 26, 0.35)',
       smoke: '#96A3B0',
       smokeDot: '#FFB020',
+      sprinkler: '#5FC8FF', // realism (V1): opened sprinkler head in the replay
       exitUsed: '#3DFF8F',
       playerDot: '#E6F1F7',
       label: '#8FB3C7',
@@ -2321,26 +2474,26 @@ export const DEBRIEF = {
   },
 
   layout: {
-    maxWidth: 1120, // px, debrief content max width
+    maxWidth: 1320, // px, debrief content max width
     pad: 24, // px, outer padding
-    gap: 14, // px, grid gap
-    panelPad: 16, // px, panel inner padding
+    gap: 16, // px, grid gap
+    panelPad: 22, // px, panel inner padding
     bracket: 10, // px, corner bracket length
     bracketInset: 6, // px, corner bracket inset
     notch: 8, // px, clipped corner size on panels
-    kickerSize: 10, // px
-    titleSize: 40, // px, DEBRIEF (Barlow Condensed)
-    headlineSize: 30, // px, ESCAPED / FAILED (Barlow Condensed)
-    reasonSize: 12, // px
-    scoreSize: 64, // px, big score number (Barlow Condensed)
-    scoreSuffixSize: 14, // px
-    sectionTitleSize: 10, // px
-    bodySize: 11, // px
-    smallSize: 9, // px
-    itemLabelSize: 10, // px
-    itemWhySize: 10, // px
-    buttonSize: 11, // px
-    keySize: 8, // px
+    kickerSize: TYPE.caption, // ≥ 12 px
+    titleSize: TYPE.title, // DEBRIEF (Barlow Condensed)
+    headlineSize: TYPE.heading, // ESCAPED / FAILED (Barlow Condensed)
+    reasonSize: TYPE.body, // ≥ 15 px
+    scoreSize: TYPE.score, // big score number (Barlow Condensed)
+    scoreSuffixSize: TYPE.body, // ≥ 15 px
+    sectionTitleSize: TYPE.label, // ≥ 14 px
+    bodySize: TYPE.body, // ≥ 15 px
+    smallSize: TYPE.caption, // ≥ 12 px
+    itemLabelSize: TYPE.body, // ≥ 15 px (larger, readable checklist text)
+    itemWhySize: TYPE.label, // ≥ 14 px
+    buttonSize: TYPE.label, // ≥ 14 px
+    keySize: TYPE.caption, // ≥ 12 px
     fadeIn: 0.35, // seconds
   },
 
@@ -2712,9 +2865,15 @@ export const SOUND = {
 
   // Outcome stingers on the result screen
   strings: {
-    key: 'M', // mute key label on the HUD speaker button + key chip
-    mute: 'MUTE SOUND',
-    unmute: 'UNMUTE SOUND',
+    key: 'M', // mute key label on the HUD sound button + pause panel + key chip
+    mute: 'MUTE SOUND', // aria-label when sound is on
+    unmute: 'UNMUTE SOUND', // aria-label when sound is off
+    on: 'SOUND ON', // visible label on the HUD button (green)
+    off: 'SOUND OFF', // visible label on the HUD button (red)
+    pauseLabel: 'SOUND',
+    modes: { on: 'ON', off: 'OFF' },
+    pauseHintOn: 'Sound is on. Press M any time to mute.',
+    pauseHintOff: 'Sound is off. Press M any time to turn it back on.',
   },
 
   outcome: {
@@ -2728,6 +2887,204 @@ export const SOUND = {
     failSeconds: 1.3,
     failGain: 0.06,
     failType: 'triangle',
+  },
+}
+
+/**
+ * REALISM — V1: the safety systems real buildings have. Every number, string
+ * and colour for alarm sounder-strobes, the PA caption, emergency lighting,
+ * exit signs and escape-path marking, sprinklers and the pause-panel
+ * "Realism effects" toggle lives here.
+ *
+ * Quick answers:
+ *   Toggle on/off ............ REALISM.defaultOn (true), pause panel, saved in
+ *                              localStorage REALISM.storageKey ('0' = off)
+ *   Sounder spacing .......... REALISM.alarm.corridorSpacing / roomMinArea / roomSpacing
+ *   Strobe rate .............. REALISM.alarm.strobeHz (1 Hz, never above 2 Hz;
+ *                              disabled when prefers-reduced-motion is set)
+ *   PA caption ............... REALISM.strings.paCaption, timings in REALISM.pa
+ *   Zone power cut ........... REALISM.emergency (seeded delay, flicker, off)
+ *   Floor strips + markers ... REALISM.marking
+ *   Sprinklers ............... REALISM.sprinkler (table of building types,
+ *                              activation thresholds, growth factor, cooling)
+ *   New sound numbers ........ REALISM.audio (T3 alarm pulse, power cut, hiss)
+ *   Debrief lessons .......... REALISM.strings.debriefTips
+ *
+ * GAME ASSUMPTION: which building types have sprinklers in this game is a
+ * simple table (REALISM.sprinkler.byBuildingType). It is a game assumption,
+ * not a building-code claim; no code numbers are cited or implied.
+ */
+export const REALISM = {
+  defaultOn: true, // "Realism effects" toggle default in the pause panel
+  storageKey: 'exitb.realism', // localStorage: '0' = off, anything else = on
+
+  strings: {
+    pauseLabel: 'REALISM EFFECTS',
+    pauseHint: {
+      on: 'Alarm strobes, emergency lighting, floor strips, sprinklers and the PA caption are on.',
+      off: 'Off: plays exactly as before — no extra effects, sounds or lessons.',
+    },
+    modes: { on: 'ON', off: 'OFF' },
+    paCaption:
+      'Attention please. A fire has been reported. Please leave by the nearest safe exit.',
+    debriefTips: {
+      title: 'WHAT TO REMEMBER',
+      lighting:
+        'Emergency lighting and floor strips are there to show the way when the lights fail: stay low and follow them.',
+      exitSigns:
+        'Exit signs show the planned route, not the safe one: if the way is blocked, use another exit.',
+    },
+    legendSprinkler: 'SPRINKLER',
+  },
+
+  // ---- 1. alarm sounder-strobes --------------------------------------------
+  alarm: {
+    corridorSpacing: 11, // cells: about one sounder-strobe per 10–12 cells of corridor
+    roomMinArea: 24, // cells: rooms at least this big get sounder-strobes
+    roomSpacing: 12, // cells between sounders in very large rooms
+    mountDrop: 0.06, // metres below the ceiling (ceiling-mounted)
+    housing: { w: 0.22, h: 0.07, d: 0.22 }, // red housing box, metres
+    lensRadius: 0.075, // white lens disc radius, metres
+    strobeHz: 1.0, // pulses per second while the alarm is on (max 2 Hz by rule)
+    strobeMin: 0.15, // lens brightness between pulses
+    strobeMax: 2.8, // lens HDR brightness at the pulse peak
+    haloSize: 0.62, // metres, soft local glow quad under the sounder
+    haloMax: 0.85, // additive halo strength at the pulse peak
+    colors: { housing: 0xb3201c, lens: 0xffffff, halo: 0xff5a4a },
+  },
+
+  // PA announcement caption (caption only — no speech synthesis)
+  pa: {
+    fadeIn: 0.35, // seconds
+    hold: 4.5, // seconds fully visible
+    fadeOut: 0.9, // seconds
+  },
+
+  // ---- 2. emergency lighting ------------------------------------------------
+  emergency: {
+    smokeThreshold: 0.35, // cell smoke concentration that counts as heavy smoke
+    delayMin: 0.7, // seconds: seeded delay before a zone's normal lights flicker
+    delayMax: 2.1,
+    flickerSeconds: 0.7, // seconds of flicker before the zone goes dark
+    flickerHz: 6, // flicker steps per second (visual only, not the beacon strobe)
+    lightSpacing: 12, // cells between emergency wall lights along a zone
+    lightHeight: 2.35, // metres above the floor, high on the wall
+    fixtureLevel: 0.1, // dim multiplier on the existing light pool (very weak fill)
+    lightColor: 0xd6e8ff, // cool white
+    lightSize: [0.26, 0.1, 0.06], // small wall fixture box, metres
+    lightBrightness: 1.7, // HDR multiplier on the glowing fixture (power lost)
+    housingColor: 0x343a42, // dull grey housing while the zone still has mains power
+    fixtureEmissiveLift: 0.35, // tinted self-glow factor: dark while powered, bright when glowing
+    checkInterval: 0.2, // seconds between zone trigger scans
+  },
+
+  // ---- 3. exit signs + escape-path marking ----------------------------------
+  exitSign: {
+    brightness: 1.45, // HDR multiplier on the sign texture (brighter in the dark)
+    width: 0.9, // metres (matches the existing sign plane)
+    height: 0.3,
+    colors: {
+      field: '#0c8a48', // green field
+      fieldBlocked: '#b01f1f', // blocked exit: red field
+      ink: '#f4fff8', // white running man + lettering + arrow
+    },
+  },
+
+  marking: {
+    strip: {
+      width: 0.17, // metres: glowing strip along the corridor floor edge
+      length: 1.0, // metres: fills each corridor cell edge to edge (two even chevrons)
+      height: 0.022, // metres above the floor (under the smoke layer)
+      edgeOffset: 0.34, // cells from the cell centre toward the nearest wall edge
+    },
+    doorMarker: {
+      width: 0.15, // metres, small low marker on the door frame
+      height: 0.15,
+      heightY: 0.38, // metres above the floor (visible when crouching)
+      sideOffset: 0.44, // cells toward the door jamb
+    },
+    color: '#3dff8f',
+    glow: '#1f9c5c',
+    brightness: 1.25, // HDR multiplier on the unlit additive material
+  },
+
+  // ---- 4. sprinklers ---------------------------------------------------------
+  sprinkler: {
+    // GAME ASSUMPTION, not a code claim: building types that get sprinklers in
+    // this game. No building-code numbers are used or implied.
+    byBuildingType: { office: true, school: true, hostel: false, auto: true },
+    spacing: 4, // cells between ceiling heads on the grid
+    radius: 2.6, // cells a head covers (same zone only)
+    activateSmoke: 0.35, // cell smoke concentration that counts as hot layer
+    activateLayerBottom: 1.9, // metres: hot layer bottom at/below this counts
+    activateSeconds: 2.5, // seconds a head must see fire / hot layer before it opens
+    fireGrowthFactor: 0.45, // covered cells: fire spread weight + clock × this (never 0)
+    coolRate: 0.055, // m/s the hot-layer bottom rises in covered cells while spraying
+    maxActiveHeads: 12, // cap on active heads per round
+    headRadius: 0.011, // metres, slim ceiling head stem (2.2 cm across)
+    headHeight: 0.075, // metres, short drop from the ceiling to the deflector
+    deflectorRadius: 0.023, // metres, small deflector disc (4.6 cm wide)
+    headColor: 0x8f8156, // dull brass head (subtle against the ceiling)
+    headRoughness: 0.5,
+    headMetalness: 0.55,
+    spray: {
+      maxParticles: 180, // pooled droplet quads (one instanced draw call)
+      perHead: 14, // droplets per active head
+      speed: 1.6, // fall cycles per second
+      coneRadius: 0.62, // metres at the floor
+      dropWidth: 0.04, // metres
+      dropHeight: 0.16,
+      color: 0xcfe8ff,
+      opacity: 0.7,
+    },
+    wet: {
+      maxCells: 520, // pooled wet-floor patch instances
+      opacity: 0.5, // darker + glossier overlay alpha
+      color: 0x0d1319,
+      roughness: 0.06, // glossy
+      metalness: 0.35,
+      envIntensity: 1.5,
+      size: 1.04, // metres per covered cell
+      height: 0.012, // metres above the floor
+    },
+  },
+
+  // ---- new sound numbers (synthesised in audio.js) ---------------------------
+  audio: {
+    alarm: {
+      freq: 960, // Hz tone of the three-burst pulse
+      type: 'triangle',
+      bursts: 3, // short bursts per cycle
+      burstSeconds: 0.32, // seconds each burst sounds
+      gapSeconds: 0.16, // seconds between bursts
+      pauseSeconds: 0.9, // seconds of silence after the third burst
+      gain: 0.06, // indoor level (pre-master)
+      audibleDistance: 18, // cells at which the alarm reaches its far cutoff
+      farCutoffRatio: 0.22, // filter cutoff multiplier at audibleDistance
+      doorCutoffRatio: 0.45, // extra cutoff multiplier per closed door
+      doorGainFactor: 0.55, // gain multiplier per closed door
+      farGainFactor: 0.4, // gain multiplier at audibleDistance
+      maxDoors: 3, // closed doors counted for muffling
+    },
+    powerCut: {
+      clickGain: 0.07, // soft click when a zone's power drops
+      clickSeconds: 0.025,
+      clickFreq: 1400, // Hz band-pass for the click
+      humFrom: 120, // Hz hum drop start
+      humTo: 46, // Hz hum drop end
+      humSeconds: 0.55,
+      humGain: 0.045,
+      panScale: 0.7,
+    },
+    sprinkler: {
+      hissFreq: 3600, // Hz band-pass centre of the spray hiss
+      hissQ: 0.8,
+      hissGain: 0.05, // looping hiss level at the active head
+      hissRadius: 7, // cells: beyond this the hiss is silent
+      startGain: 0.06, // short burst when a head opens
+      startSeconds: 0.35,
+      panScale: 0.7,
+    },
   },
 }
 
@@ -2772,19 +3129,19 @@ export const HOWTO = {
     keyHint: '?',
   },
   layout: {
-    maxWidth: 640, // px, card max width
-    pad: 22, // px, card inner padding
-    gap: 16, // px, section gap
+    maxWidth: 840, // px, card max width (wider for the larger type)
+    pad: 30, // px, card inner padding
+    gap: 20, // px, section gap
     bracket: 10, // px, corner bracket length
     bracketInset: 6, // px, corner bracket inset
-    titleSize: 34, // px, HOW TO PLAY (Barlow Condensed)
-    kickerSize: 10, // px
-    sectionSize: 10, // px
-    bodySize: 11, // px
-    smallSize: 9, // px
-    ruleSize: 20, // px, golden rule lines (Barlow Condensed)
-    keySize: 9, // px, keycap letters
-    keyHeight: 20, // px
+    titleSize: TYPE.display, // HOW TO PLAY (Barlow Condensed)
+    kickerSize: TYPE.caption, // ≥ 12 px
+    sectionSize: TYPE.label, // ≥ 14 px
+    bodySize: TYPE.body, // ≥ 15 px (about 1.5× the old 11 px at 1920)
+    smallSize: TYPE.label, // control labels ≥ 14 px
+    ruleSize: TYPE.rule, // golden rule lines (Barlow Condensed)
+    keySize: TYPE.chip, // keycap letters ≥ 14 px
+    keyHeight: TYPE.keyHeight, // keycap height
   },
   colors: {
     backdrop: 'rgba(4, 6, 9, 0.86)', // overlay dim
@@ -2793,11 +3150,11 @@ export const HOWTO = {
     hairline: 'rgba(143, 179, 199, 0.16)', // row separators
     bracket: '#8FB3C7', // corner brackets
     steel: '#8FB3C7', // chrome text
-    steelDim: 'rgba(143, 179, 199, 0.6)', // labels
-    steelFaint: 'rgba(143, 179, 199, 0.24)', // faint text
+    steelDim: 'rgba(170, 199, 217, 0.84)', // labels (raised contrast)
+    steelFaint: 'rgba(170, 199, 217, 0.66)', // hint text (raised contrast)
     keyText: '#8FB3C7', // keycap lettering
     keyBg: 'rgba(8, 12, 18, 0.7)', // keycap backing
-    keyBorder: 'rgba(143, 179, 199, 0.32)', // keycap border
+    keyBorder: 'rgba(143, 179, 199, 0.42)', // keycap border
     green: '#3DFF8F', // golden rule numbers / primary accents
     amber: '#FFB020', // touch-only note
   },
@@ -2827,41 +3184,31 @@ export const ABOUT = {
     ],
     rulesTitle: 'THE RULES EXIT B TEACHES',
     rulesIntro: 'Each rule in the game comes from public fire-safety guidance. The source is shown with every rule.',
-    rules: [
-      {
-        rule: 'Crouch low under smoke.',
-        text: 'Smoke and toxic gases kill more people than flames, and heavy smoke and poisonous gases collect first along the ceiling — so crawl low under any smoke to your exit.',
-        source: { name: 'Ready.gov (FEMA) — Home Fires', url: 'https://www.ready.gov/home-fires' },
-      },
+    // Derived from src/data/rules.js — the same array the landing deck and the
+    // debrief checklist read, so the three can never drift apart.
+    rules: RULES.map((r) => ({
+      rule: r.title,
+      text: r.about,
+      source: r.source,
+    })),
+    factsTitle: 'FIRE GETS DEADLY FAST',
+    factsIntro: 'Two facts worth knowing before you need them.',
+    facts: [
       {
         rule: 'Fire gets deadly fast.',
         text: 'In five minutes a room can get so hot that everything in it ignites at once — that is called flashover. In less than 30 seconds a small flame can get out of control and turn into a major fire.',
-        source: { name: 'Georgia Emergency Management and Homeland Security Agency — House Fires', url: 'https://gema.georgia.gov/house-fires' },
-      },
-      {
-        rule: 'Know your second way out.',
-        text: 'There should be two ways out of every area. If the primary exit is blocked by smoke or fire, use your second exit. A drill monitor can make the drill realistic by calling out smoke or a blocked exit so people practise the other way.',
-        source: { name: 'New Rochelle Fire Department — Fire Drills', url: 'https://www.newrochelleny.gov/668/Fire-Drills' },
-      },
-      {
-        rule: 'Feel doors with the back of your hand before opening them.',
-        text: 'Before opening a door, feel the door handle with the back of your hand. If it is hot, do not open it — use another way out.',
-        source: { name: 'UConn Division of University Safety — Fire Safety', url: 'https://fire.universitysafety.uconn.edu/fire/safety/' },
-      },
-      {
-        rule: 'Never use the lift in a fire.',
-        text: 'Never use elevators during an emergency evacuation — use the stairs.',
-        source: { name: 'UConn Division of University Safety — Fire Safety', url: 'https://fire.universitysafety.uconn.edu/fire/safety/' },
-      },
-      {
-        rule: 'Close doors behind you, go to the assembly point and stay out.',
-        text: 'Close doors as you leave, move away from the building and report to the designated assembly area, and do not re-enter the building until you are instructed to do so.',
-        source: { name: 'UConn Division of University Safety — Fire Safety', url: 'https://fire.universitysafety.uconn.edu/fire/safety/' },
+        source: {
+          name: 'Georgia Emergency Management and Homeland Security Agency — House Fires',
+          url: 'https://gema.georgia.gov/house-fires',
+        },
       },
       {
         rule: 'A good drill target: everyone out in three minutes.',
         text: 'Home fire-safety guidance suggests testing your escape plan to see if everyone can be out of the house and at the safe meeting place within three minutes, and planning two escape routes from each room in case one is blocked.',
-        source: { name: 'Nemours KidsHealth — Fire Safety: What to Know', url: 'https://www.nemours.org/kidshealth/parents/articles/fire-safety.html' },
+        source: {
+          name: 'Nemours KidsHealth — Fire Safety: What to Know',
+          url: 'https://www.nemours.org/kidshealth/parents/articles/fire-safety.html',
+        },
       },
     ],
     howTitle: 'HOW IT WORKS — AND ITS LIMITS',
@@ -2888,13 +3235,13 @@ export const ABOUT = {
     ],
   },
   layout: {
-    maxWidth: 880, // px, content column width
+    maxWidth: 980, // px, content column width
     pad: 24, // px, page padding
-    titleSize: 44, // px, ABOUT EXIT B (Barlow Condensed)
-    sectionSize: 11, // px, section titles
-    bodySize: 12, // px, body text
-    ruleTitleSize: 20, // px, rule lines (Barlow Condensed)
-    smallSize: 9, // px, source lines / labels
+    titleSize: TYPE.title, // ABOUT EXIT B (Barlow Condensed)
+    sectionSize: TYPE.label, // section titles (≥ 14 px)
+    bodySize: TYPE.body, // body text (≥ 15 px)
+    ruleTitleSize: TYPE.heading, // rule lines (Barlow Condensed)
+    smallSize: TYPE.caption, // source lines / labels (≥ 12 px)
     gap: 16, // px, section gap
   },
   colors: {
@@ -2904,9 +3251,9 @@ export const ABOUT = {
     hairline: 'rgba(143, 179, 199, 0.14)', // row separators
     bracket: '#8FB3C7', // corner brackets
     steel: '#8FB3C7', // headings / chrome
-    body: 'rgba(206, 222, 232, 0.86)', // body text
-    steelDim: 'rgba(143, 179, 199, 0.6)', // secondary text
-    steelFaint: 'rgba(143, 179, 199, 0.3)', // faint labels
+    body: 'rgba(216, 229, 238, 0.92)', // body text (raised contrast)
+    steelDim: 'rgba(170, 199, 217, 0.84)', // secondary text (raised contrast)
+    steelFaint: 'rgba(170, 199, 217, 0.66)', // small labels (raised contrast)
     green: '#3DFF8F', // rule accents / links
     link: '#3DFF8F', // source links
     amber: '#FFB020', // limits heading accent
@@ -2940,19 +3287,19 @@ export const PERF = {
     key: 'F3', // key that toggles the dev performance overlay
     updateHz: 4, // overlay refresh rate (no per-frame React renders)
     layout: {
-      top: 300, // px from the top-right (below the minimap and mute button)
+      top: 322, // px from the top-right (below the minimap and the sound button)
       right: 16,
-      padX: 8,
-      padY: 6,
-      fontSize: 9, // px mono
-      valueSize: 15, // px numbers (Barlow Condensed)
+      padX: 10,
+      padY: 8,
+      fontSize: TYPE.caption, // mono labels (≥ 12 px)
+      valueSize: TYPE.heading, // numbers (Barlow Condensed)
       gap: 4,
-      minWidth: 132, // px
+      minWidth: 176, // px
     },
     colors: {
-      panel: 'rgba(8, 12, 18, 0.82)',
+      panel: 'rgba(8, 12, 18, 0.9)',
       border: 'rgba(143, 179, 199, 0.32)',
-      label: 'rgba(143, 179, 199, 0.6)',
+      label: 'rgba(170, 199, 217, 0.84)',
       value: '#8FB3C7',
       good: '#3DFF8F',
       warn: '#FFB020',
@@ -2979,11 +3326,11 @@ export const PERF = {
     webglReload: 'RELOAD',
   },
   errorCard: {
-    maxWidth: 520, // px
-    pad: 24, // px
-    titleSize: 30, // px (Barlow Condensed)
-    bodySize: 12, // px
-    smallSize: 9, // px
+    maxWidth: 600, // px
+    pad: 28, // px
+    titleSize: TYPE.title, // (Barlow Condensed)
+    bodySize: TYPE.body, // ≥ 15 px
+    smallSize: TYPE.caption, // ≥ 12 px
     notch: 8, // px
   },
 }

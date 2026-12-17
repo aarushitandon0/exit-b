@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Landing from './landing/Landing.jsx'
 import ErrorBoundary from './game/ErrorBoundary.jsx'
-import { ABOUT, ANALYSIS, PERF } from './game/constants.js'
+import { ABOUT, ANALYSIS, PERF, REALISM } from './game/constants.js'
 import { mapForSeat, nextSeatIndex, seatCount } from './maps/seats.js'
 import office1 from './maps/office1.json'
 import school1 from './maps/school1.json'
@@ -28,6 +28,15 @@ function readBlockMode() {
   }
 }
 
+/** Realism effects toggle from localStorage: default ON; '0' = off. */
+function readRealism() {
+  try {
+    return window.localStorage.getItem(REALISM.storageKey) !== '0'
+  } catch {
+    return REALISM.defaultOn
+  }
+}
+
 // The three hand-made sample buildings (names/types come from EDITOR.samples).
 const SAMPLES = [
   { id: 'office1', map: office1 },
@@ -45,6 +54,9 @@ export default function App() {
   // Block mode (mechanics 5): which exit the drill blocks. Changing it remounts
   // Game so the fire start, red X sign, assembly point and briefing rebuild.
   const [blockMode, setBlockMode] = useState(readBlockMode)
+  // Realism effects (V1): default ON; off plays exactly as before. Changing it
+  // remounts Game so the extra systems/meshes are built or skipped cleanly.
+  const [realism, setRealism] = useState(readRealism)
   const timers = useRef([])
 
   useEffect(() => {
@@ -112,6 +124,21 @@ export default function App() {
     [blockMode],
   )
 
+  const changeRealism = useCallback(
+    (next) => {
+      const v = Boolean(next)
+      if (v === realism) return
+      setRealism(v)
+      try {
+        window.localStorage.setItem(REALISM.storageKey, v ? '1' : '0')
+      } catch {
+        // storage can be unavailable (private mode); the choice still applies
+      }
+      setGameKey((k) => k + 1)
+    },
+    [realism],
+  )
+
   const playSample = useCallback((sampleMap) => startGame(sampleMap ?? office1), [startGame])
   const openUpload = useCallback(() => {
     loadReader().catch(() => {})
@@ -157,6 +184,8 @@ export default function App() {
               onNextSeat={seatCount(map) > 1 ? playNextSeat : undefined}
               blockMode={blockMode}
               onBlockModeChange={changeBlockMode}
+              realism={realism}
+              onRealismChange={changeRealism}
             />
           </ErrorBoundary>
         )}

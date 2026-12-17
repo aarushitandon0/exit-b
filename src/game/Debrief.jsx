@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ANALYSIS, DEBRIEF, HUD } from './constants.js'
+import { ANALYSIS, DEBRIEF, HUD, REALISM } from './constants.js'
 import { buildDebriefScene, drawDebriefFrame, renderShareCard } from './debriefDraw.js'
 import HeatMap from './HeatMap.jsx'
 
@@ -38,19 +38,19 @@ const debriefVars = {
   '--db-bracket-len': `${DEBRIEF.layout.bracket}px`,
   '--db-bracket-inset': `${DEBRIEF.layout.bracketInset}px`,
   '--hud-notch': `${DEBRIEF.layout.notch}px`,
-  '--db-kicker-size': `${DEBRIEF.layout.kickerSize}px`,
-  '--db-title-size': `${DEBRIEF.layout.titleSize}px`,
-  '--db-headline-size': `${DEBRIEF.layout.headlineSize}px`,
-  '--db-reason-size': `${DEBRIEF.layout.reasonSize}px`,
-  '--db-score-size': `${DEBRIEF.layout.scoreSize}px`,
-  '--db-score-suffix-size': `${DEBRIEF.layout.scoreSuffixSize}px`,
-  '--db-section-size': `${DEBRIEF.layout.sectionTitleSize}px`,
-  '--db-body-size': `${DEBRIEF.layout.bodySize}px`,
-  '--db-small-size': `${DEBRIEF.layout.smallSize}px`,
-  '--db-item-label-size': `${DEBRIEF.layout.itemLabelSize}px`,
-  '--db-item-why-size': `${DEBRIEF.layout.itemWhySize}px`,
-  '--db-button-size': `${DEBRIEF.layout.buttonSize}px`,
-  '--db-key-size': `${DEBRIEF.layout.keySize}px`,
+  '--db-kicker-size': `${DEBRIEF.layout.kickerSize}`,
+  '--db-title-size': `${DEBRIEF.layout.titleSize}`,
+  '--db-headline-size': `${DEBRIEF.layout.headlineSize}`,
+  '--db-reason-size': `${DEBRIEF.layout.reasonSize}`,
+  '--db-score-size': `${DEBRIEF.layout.scoreSize}`,
+  '--db-score-suffix-size': `${DEBRIEF.layout.scoreSuffixSize}`,
+  '--db-section-size': `${DEBRIEF.layout.sectionTitleSize}`,
+  '--db-body-size': `${DEBRIEF.layout.bodySize}`,
+  '--db-small-size': `${DEBRIEF.layout.smallSize}`,
+  '--db-item-label-size': `${DEBRIEF.layout.itemLabelSize}`,
+  '--db-item-why-size': `${DEBRIEF.layout.itemWhySize}`,
+  '--db-button-size': `${DEBRIEF.layout.buttonSize}`,
+  '--db-key-size': `${DEBRIEF.layout.keySize}`,
   '--db-fade-in': `${DEBRIEF.layout.fadeIn}s`,
 }
 
@@ -257,65 +257,33 @@ export default function Debrief({ data, onPlayAgain, onBackToMenu, onBackToResul
             </div>
             <p className="debrief-reason">{data.reason}</p>
           </div>
-          <div className="debrief-scorebox" aria-label={`${S.scoreLabel} ${data.total} ${S.scoreSuffix}`}>
-            <div className="debrief-score-label">{S.scoreLabel}</div>
-            <div className="debrief-score-value">
-              <span className={data.won ? 'is-won' : 'is-lost'}>{data.total}</span>
-              <span className="debrief-score-suffix">{S.scoreSuffix}</span>
-            </div>
-            <div className="debrief-score-bar" aria-hidden="true">
-              <span
-                className={data.won ? 'is-won' : 'is-lost'}
-                style={{ width: `${scorePct}%` }}
-              />
-            </div>
-          </div>
         </header>
 
-        {/* ---- main grid: replay + score/checklist ------------------------ */}
+        {/* ---- main two-column grid ---------------------------------------
+            left: score + breakdown, ASET vs RSET bar, route replay map
+            right: the safety checklist (the long column) */}
         <div className="debrief-grid">
-          <section className="debrief-panel debrief-route notched">
-            <CornerTicks />
-            <div className="debrief-panel-head">
-              <h2 className="debrief-section-title">{S.replayTitle}</h2>
-              <div className="debrief-legend" aria-hidden="true">
-                <span><i className="sw is-you" />{S.legend.you}</span>
-                <span><i className="sw is-best" />{S.legend.best}</span>
-                <span><i className="sw is-fire" />{S.legend.fire}</span>
-                <span><i className="sw is-smoke" />{S.legend.smoke}</span>
-              </div>
-            </div>
-            <div className="debrief-canvas-wrap" ref={wrapRef}>
-              <canvas
-                ref={canvasRef}
-                className="debrief-canvas"
-                role="img"
-                aria-label="Top-down route replay: your path and the best route"
-              />
-            </div>
-            <div className="debrief-route-foot">
-              <button
-                type="button"
-                className="debrief-btn is-small"
-                onClick={startReplay}
-                disabled={reducedRef.current}
-              >
-                <span>{playing ? S.replayingButton : S.replayButton}</span>
-                {!reducedRef.current && <span className="debrief-btn-key">{S.keys.replay}</span>}
-              </button>
-              <span className="debrief-hint">
-                {reducedRef.current ? S.replayReduced : S.replayHint(DEBRIEF.replay.seconds)}
-              </span>
-              <span className="debrief-timing">
-                {S.builtIn(Math.round((data.buildMs || 0) + drawMs))}
-              </span>
-            </div>
-          </section>
-
-          <div className="debrief-side">
+          <div className="debrief-main">
             <section className="debrief-panel debrief-score-panel notched">
               <CornerTicks />
-              <h2 className="debrief-section-title">{S.scoreLabel}</h2>
+              <div
+                className="debrief-scorebox"
+                aria-label={`${S.scoreLabel} ${data.total} ${S.scoreSuffix}`}
+              >
+                <div className="debrief-scorebox-text">
+                  <div className="debrief-score-label">{S.scoreLabel}</div>
+                  <div className="debrief-score-bar" aria-hidden="true">
+                    <span
+                      className={data.won ? 'is-won' : 'is-lost'}
+                      style={{ width: `${scorePct}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="debrief-score-value">
+                  <span className={data.won ? 'is-won' : 'is-lost'}>{data.total}</span>
+                  <span className="debrief-score-suffix">{S.scoreSuffix}</span>
+                </div>
+              </div>
               <ul className="debrief-parts">
                 {data.parts.map((part) => {
                   const pct = part.max > 0 ? (part.earned / part.max) * 100 : 0
@@ -342,6 +310,101 @@ export default function Debrief({ data, onPlayAgain, onBackToMenu, onBackToResul
               </ul>
             </section>
 
+            {/* exposure: time you needed vs time you had (mechanics 5) */}
+            {ex && (
+              <section className="debrief-panel debrief-aset notched">
+                <CornerTicks />
+                <h2 className="debrief-section-title">{EX.title}</h2>
+                <div className="debrief-aset-bar" aria-hidden="true">
+                  <span
+                    className="debrief-aset-safe"
+                    style={{ width: `${rsetPct !== null ? Math.min(asetPct, rsetPct) : 0}%` }}
+                  />
+                  {rsetPct !== null && rsetPct > asetPct && (
+                    <span
+                      className="debrief-aset-over"
+                      style={{ left: `${asetPct}%`, width: `${rsetPct - asetPct}%` }}
+                    />
+                  )}
+                  {rsetPct !== null && (
+                    <span className="debrief-aset-mark is-rset" style={{ left: `${rsetPct}%` }}>
+                      <i>{EX.rsetShort}</i>
+                    </span>
+                  )}
+                  <span className="debrief-aset-mark is-aset" style={{ left: `${asetPct}%` }}>
+                    <i>{EX.asetShort}</i>
+                  </span>
+                </div>
+                <div className="debrief-aset-stats">
+                  <span>
+                    {EX.rsetLabel}: <b>{ex.rset !== null ? EX.seconds(formatPoints(ex.rset)) : '—'}</b>
+                  </span>
+                  <span>
+                    {EX.asetLabel}: <b>{EX.seconds(formatPoints(ex.aset))}</b>
+                  </span>
+                  <span className={margin === null ? '' : margin >= 0 ? 'is-good' : 'is-bad'}>
+                    {EX.marginLabel}:{' '}
+                    <b>
+                      {margin === null
+                        ? '—'
+                        : `${margin >= 0 ? '+' : '−'}${formatPoints(Math.abs(margin))} s`}
+                    </b>
+                  </span>
+                </div>
+                <p className={`debrief-aset-sentence${margin !== null && margin < 0 ? ' is-bad' : ''}`}>
+                  {ex.sentence}
+                </p>
+                {ex.failureTime !== null && (
+                  <p className="debrief-aset-failure">{EX.failureNote(formatPoints(ex.failureTime))}</p>
+                )}
+                {!ex.asetReached && <p className="debrief-aset-failure">{EX.asetNotReached}</p>}
+                <p className="debrief-note">{ANALYSIS.strings.note}</p>
+              </section>
+            )}
+
+            <section className="debrief-panel debrief-route notched">
+              <CornerTicks />
+              <div className="debrief-panel-head">
+                <h2 className="debrief-section-title">{S.replayTitle}</h2>
+                <div className="debrief-legend" aria-hidden="true">
+                  <span><i className="sw is-you" />{S.legend.you}</span>
+                  <span><i className="sw is-best" />{S.legend.best}</span>
+                  <span><i className="sw is-fire" />{S.legend.fire}</span>
+                  <span><i className="sw is-smoke" />{S.legend.smoke}</span>
+                  {(data.replay?.sprinklers?.length ?? 0) > 0 && (
+                    <span><i className="sw is-sprinkler" />{REALISM.strings.legendSprinkler}</span>
+                  )}
+                </div>
+              </div>
+              <div className="debrief-canvas-wrap" ref={wrapRef}>
+                <canvas
+                  ref={canvasRef}
+                  className="debrief-canvas"
+                  role="img"
+                  aria-label="Top-down route replay: your path and the best route"
+                />
+              </div>
+              <div className="debrief-route-foot">
+                <button
+                  type="button"
+                  className="debrief-btn is-small"
+                  onClick={startReplay}
+                  disabled={reducedRef.current}
+                >
+                  <span>{playing ? S.replayingButton : S.replayButton}</span>
+                  {!reducedRef.current && <span className="debrief-btn-key">{S.keys.replay}</span>}
+                </button>
+                <span className="debrief-hint">
+                  {reducedRef.current ? S.replayReduced : S.replayHint(DEBRIEF.replay.seconds)}
+                </span>
+                <span className="debrief-timing">
+                  {S.builtIn(Math.round((data.buildMs || 0) + drawMs))}
+                </span>
+              </div>
+            </section>
+          </div>
+
+          <div className="debrief-side">
             <section className="debrief-panel debrief-checklist notched">
               <CornerTicks />
               <h2 className="debrief-section-title">{S.checklist.title}</h2>
@@ -367,55 +430,16 @@ export default function Debrief({ data, onPlayAgain, onBackToMenu, onBackToResul
           </div>
         </div>
 
-        {/* ---- exposure: time you needed vs time you had (mechanics 5) --- */}
-        {ex && (
-          <section className="debrief-panel debrief-aset notched">
+        {/* ---- realism (V1): short lessons shown when relevant ------------ */}
+        {data.tips && data.tips.items.length > 0 && (
+          <section className="debrief-panel debrief-tips notched">
             <CornerTicks />
-            <h2 className="debrief-section-title">{EX.title}</h2>
-            <div className="debrief-aset-bar" aria-hidden="true">
-              <span
-                className="debrief-aset-safe"
-                style={{ width: `${rsetPct !== null ? Math.min(asetPct, rsetPct) : 0}%` }}
-              />
-              {rsetPct !== null && rsetPct > asetPct && (
-                <span
-                  className="debrief-aset-over"
-                  style={{ left: `${asetPct}%`, width: `${rsetPct - asetPct}%` }}
-                />
-              )}
-              {rsetPct !== null && (
-                <span className="debrief-aset-mark is-rset" style={{ left: `${rsetPct}%` }}>
-                  <i>{EX.rsetShort}</i>
-                </span>
-              )}
-              <span className="debrief-aset-mark is-aset" style={{ left: `${asetPct}%` }}>
-                <i>{EX.asetShort}</i>
-              </span>
-            </div>
-            <div className="debrief-aset-stats">
-              <span>
-                {EX.rsetLabel}: <b>{ex.rset !== null ? EX.seconds(formatPoints(ex.rset)) : '—'}</b>
-              </span>
-              <span>
-                {EX.asetLabel}: <b>{EX.seconds(formatPoints(ex.aset))}</b>
-              </span>
-              <span className={margin === null ? '' : margin >= 0 ? 'is-good' : 'is-bad'}>
-                {EX.marginLabel}:{' '}
-                <b>
-                  {margin === null
-                    ? '—'
-                    : `${margin >= 0 ? '+' : '−'}${formatPoints(Math.abs(margin))} s`}
-                </b>
-              </span>
-            </div>
-            <p className={`debrief-aset-sentence${margin !== null && margin < 0 ? ' is-bad' : ''}`}>
-              {ex.sentence}
-            </p>
-            {ex.failureTime !== null && (
-              <p className="debrief-aset-failure">{EX.failureNote(formatPoints(ex.failureTime))}</p>
-            )}
-            {!ex.asetReached && <p className="debrief-aset-failure">{EX.asetNotReached}</p>}
-            <p className="debrief-note">{ANALYSIS.strings.note}</p>
+            <h2 className="debrief-section-title">{data.tips.title}</h2>
+            <ul className="debrief-tips-list">
+              {data.tips.items.map((line) => (
+                <li key={line.slice(0, 24)}>{line}</li>
+              ))}
+            </ul>
           </section>
         )}
 

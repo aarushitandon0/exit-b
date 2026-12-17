@@ -65,12 +65,25 @@ export class FireSim {
     // Optional door state (doors.js): closed doors slow fire spreading into
     // or through them. Null keeps the original uniform spread.
     this.doors = doors
+    // Optional sprinkler suppression (realism.js): anything with
+    // factorAt(x, y) returning 1 (normal) or a factor in (0, 1) for covered
+    // cells. Null keeps the original growth rate exactly.
+    this.suppression = null
     this.igniteAtUsualExit()
   }
 
   /** Attach a door system (anything with isClosed(x, y)); null detaches. */
   setDoors(doors) {
     this.doors = doors ?? null
+  }
+
+  /**
+   * Additive sprinkler hook: attach anything with factorAt(x, y) (1 = normal,
+   * 0 < f < 1 = suppressed). Covered cells slow the spread clock and are less
+   * likely to be picked, but a fire always keeps growing (factor never 0).
+   */
+  setSuppression(suppression) {
+    this.suppression = suppression ?? null
   }
 
   /** Fire starts on the walkable cells directly inside the usual exit. */
@@ -113,7 +126,14 @@ export class FireSim {
 
   /** Spread fire at most once per FIRE.spreadInterval. */
   step(dt) {
-    this.timer += dt
+    // sprinkler suppression slows the spread clock where the fire is burning
+    let rate = 1
+    if (this.suppression && this.burning.length > 0) {
+      let sum = 0
+      for (const cell of this.burning) sum += this.suppression.factorAt(cell.x, cell.y)
+      rate = sum / this.burning.length
+    }
+    this.timer += dt * rate
     while (this.timer >= FIRE.spreadInterval) {
       this.timer -= FIRE.spreadInterval
       this.spreadOnce()
@@ -134,7 +154,9 @@ export class FireSim {
         if (!isWalkable(this.map, x, y)) continue // never spreads into walls
         if (this.burningSet.has(key(x, y))) continue
         const dstClosed = this.doors !== null && this.doors.isClosed(x, y)
-        const weight = srcClosed || dstClosed ? closedFrac : 1
+        const base = srcClosed || dstClosed ? closedFrac : 1
+        const sup = this.suppression ? this.suppression.factorAt(x, y) : 1
+        const weight = base * sup
         candidates.push({ x, y, weight })
         totalWeight += weight
       }

@@ -556,15 +556,199 @@ function PictogramNoReturn() {
   )
 }
 
-const PICTOGRAMS = [
-  PictogramCrouch,
-  PictogramDoor,
-  PictogramLift,
-  PictogramWarn,
-  PictogramNoReturn,
-]
+function PictogramCloseDoor() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-main" strokeWidth="3.2">
+        <rect x="44" y="28" width="46" height="104" rx="2" />
+        <path d="M52 36v88h30V36" opacity="0.45" strokeWidth="2" />
+        <circle cx="76" cy="84" r="2.8" className="pic-warm-fill" stroke="none" />
+        <path d="M98 80h26m-8-8l8 8-8 8" className="pic-green" strokeWidth="3.2" />
+      </g>
+      <g className="pic-red" strokeWidth="3.2">
+        <path d="M128 58c5 7 5 17 0 24" />
+        <path d="M136 50c8 11 8 29 0 40" opacity="0.55" />
+        <path d="M44 132h58" opacity="0.5" />
+      </g>
+      <g className="pic-muted" strokeWidth="2.6">
+        <path d="M118 96c8-4 12 3 19 0" opacity="0.8" />
+      </g>
+    </svg>
+  )
+}
 
-export function RulePictogram({ index }) {
-  const Pictogram = PICTOGRAMS[index] ?? PICTOGRAMS[0]
+function PictogramTwoWays() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-main" strokeWidth="3.2">
+        <circle cx="80" cy="122" r="8" />
+        <path d="M80 114v-22" />
+      </g>
+      <g className="pic-green" strokeWidth="3.4">
+        <path d="M80 92c-12-10-24-14-36-14" />
+        <path d="M52 70l-8 8 8 8" />
+      </g>
+      <g className="pic-main" strokeWidth="3.2">
+        <path d="M80 92c12-10 24-14 36-14" opacity="0.55" />
+      </g>
+      <g className="pic-red" strokeWidth="4">
+        <path d="M108 70l16 16m0-16l-16 16" />
+      </g>
+    </svg>
+  )
+}
+
+function PictogramSigns() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-main" strokeWidth="3.2">
+        <rect x="34" y="26" width="92" height="34" rx="4" />
+        <path d="M48 43h20" className="pic-green" strokeWidth="4" />
+        <path d="M78 43h30m-8-8l8 8-8 8" className="pic-green" strokeWidth="3.2" />
+        <circle cx="52" cy="118" r="8" />
+        <path d="M60 112c16-14 34-10 44 6" />
+      </g>
+      <g className="pic-red" strokeWidth="3.4">
+        <path d="M112 108l22 22m0-22l-22 22" />
+      </g>
+      <g className="pic-muted" strokeWidth="2.8">
+        <path d="M40 98c8-8 18-8 26 0s18 8 26 0" opacity="0.7" />
+      </g>
+    </svg>
+  )
+}
+
+function PictogramHelp() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-main" strokeWidth="3.2">
+        <circle cx="58" cy="46" r="9" />
+        <path d="M58 55v28h20" />
+        <path d="M50 68l-6 20 16 10" />
+        <circle cx="60" cy="104" r="24" />
+        <path d="M78 104h18" opacity="0.6" />
+      </g>
+      <g className="pic-green" strokeWidth="3.2">
+        <path d="M100 62h26m-8-8l8 8-8 8" />
+        <rect x="104" y="82" width="34" height="52" rx="3" />
+        <path d="M112 90h18v16h-18z" opacity="0.7" />
+      </g>
+      <g className="pic-warm" strokeWidth="2.6">
+        <path d="M36 46c-5 7-5 17 0 24" opacity="0.8" />
+        <path d="M28 40c-8 11-8 29 0 40" opacity="0.55" />
+      </g>
+    </svg>
+  )
+}
+
+function PictogramAssembly() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-green" strokeWidth="3.2">
+        <path d="M80 132c-26 0-46-16-46-38s20-38 46-38 46 16 46 38-20 38-46 38z" opacity="0.45" />
+        <path d="M112 34v52" />
+        <path d="M112 36h24l-7 10 7 10h-24" className="pic-warm-fill" />
+      </g>
+      <g className="pic-main" strokeWidth="3.2">
+        <circle cx="58" cy="92" r="7" />
+        <path d="M58 99v20" />
+        <circle cx="80" cy="84" r="7" />
+        <path d="M80 91v28" />
+        <circle cx="102" cy="92" r="7" />
+        <path d="M102 99v20" />
+        <path d="M46 128h72" opacity="0.5" strokeWidth="2.4" />
+      </g>
+    </svg>
+  )
+}
+
+function PictogramLights() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-muted" strokeWidth="2.8">
+        <path d="M30 38h100" />
+        <path d="M52 38v10m28-10v10m28-10v10" />
+        <path d="M64 28l-6-8m22 8v-10m16 10l6-8" opacity="0.6" />
+      </g>
+      <g className="pic-main" strokeWidth="3.2">
+        <rect x="108" y="54" width="22" height="14" rx="2" />
+        <path d="M112 68l-4 8m10-8v8m10-8l4 8" className="pic-warm" strokeWidth="2.6" />
+      </g>
+      <g className="pic-green" strokeWidth="3.4">
+        <path d="M26 112l16-10 16 10" />
+        <path d="M54 112l16-10 16 10" opacity="0.8" />
+        <path d="M82 112l16-10 16 10" opacity="0.6" />
+        <path d="M110 112l16-10 16 10" opacity="0.45" />
+        <path d="M26 130h108" opacity="0.5" strokeWidth="2.4" />
+      </g>
+    </svg>
+  )
+}
+
+function PictogramMove() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-main" strokeWidth="3.2">
+        <path d="M48 62a22 22 0 0 1 44 0v16H48z" />
+        <path d="M44 78h52" />
+        <path d="M64 86v8m12-8v8" opacity="0.6" />
+        <circle cx="70" cy="54" r="4" className="pic-warm-fill" stroke="none" />
+      </g>
+      <g className="pic-warm" strokeWidth="3">
+        <path d="M42 46c-7 8-7 20 0 28" />
+        <path d="M30 38c-11 14-11 36 0 50" opacity="0.6" />
+        <path d="M98 46c7 8 7 20 0 28" />
+        <path d="M110 38c11 14 11 36 0 50" opacity="0.6" />
+      </g>
+      <g className="pic-green" strokeWidth="3.4">
+        <path d="M44 122h64m-12-10l12 10-12 10" />
+        <path d="M124 122h8" opacity="0.5" />
+      </g>
+    </svg>
+  )
+}
+
+function PictogramAvoidSmoke() {
+  return (
+    <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
+      <g className="pic-muted" strokeWidth="3">
+        <path d="M78 44c10-9 22-9 32 0s22 9 32 0" />
+        <path d="M66 62c12-10 26-10 38 0s26 10 38 0" opacity="0.7" />
+        <path d="M78 80c10-9 22-9 32 0s22 9 32 0" opacity="0.5" />
+      </g>
+      <g className="pic-main" strokeWidth="3.2">
+        <circle cx="36" cy="126" r="8" />
+        <path d="M36 118v-16" />
+      </g>
+      <g className="pic-green" strokeWidth="3.4">
+        <path d="M36 102c0-24 14-30 30-30h30" />
+        <path d="M88 62l10 10-10 10" />
+        <path d="M36 110c8-4 12 4 20 0" opacity="0.6" strokeWidth="2.6" />
+      </g>
+      <g className="pic-red" strokeWidth="3.2">
+        <path d="M120 108l22 22m0-22l-22 22" />
+      </g>
+    </svg>
+  )
+}
+
+const PICTOGRAMS = {
+  crouch: PictogramCrouch,
+  door: PictogramDoor,
+  closeDoor: PictogramCloseDoor,
+  lift: PictogramLift,
+  warn: PictogramWarn,
+  noReturn: PictogramNoReturn,
+  twoWays: PictogramTwoWays,
+  signs: PictogramSigns,
+  help: PictogramHelp,
+  assembly: PictogramAssembly,
+  lights: PictogramLights,
+  move: PictogramMove,
+  avoidSmoke: PictogramAvoidSmoke,
+}
+
+export function RulePictogram({ icon }) {
+  const Pictogram = PICTOGRAMS[icon] ?? PictogramCrouch
   return <Pictogram />
 }

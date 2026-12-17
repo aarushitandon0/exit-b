@@ -401,6 +401,22 @@ export function drawDebriefFrame(ctx, scene, roundTime = Infinity) {
     ctx.fillRect(px + inset, py + inset, cell - inset * 2, cell - inset * 2)
   }
 
+  // ---- sprinkler heads that opened (realism V1) ----------------------------
+  const sprinklers = data.replay?.sprinklers ?? []
+  for (let i = 0; i < sprinklers.length; i++) {
+    const s = sprinklers[i]
+    if (s.t > T) continue
+    const px = view.toX(s.x)
+    const py = view.toY(s.y)
+    ctx.strokeStyle = C.sprinkler
+    ctx.lineWidth = Math.max(1.5, cell * 0.1)
+    ctx.strokeRect(px + cell * 0.14, py + cell * 0.14, cell * 0.72, cell * 0.72)
+    ctx.fillStyle = C.sprinkler
+    ctx.beginPath()
+    ctx.arc(px + cell / 2, py + cell / 2, Math.max(1.5, cell * 0.14), 0, TAU)
+    ctx.fill()
+  }
+
   // ---- player path ---------------------------------------------------------
   const path = data.replay?.path ?? []
   const seat = data.seat

@@ -6,6 +6,8 @@
 // CSS variables in landing.css and are read by the word reveal at runtime.
 // ---------------------------------------------------------------------------
 
+import { RULES } from '../data/rules.js'
+
 export const MOTION = {
   /** Pinned scroll length per chapter, in viewport heights. */
   scroll: {
@@ -13,7 +15,9 @@ export const MOTION = {
     problem: 1.9,
     idea: 1.5,
     build: 2.0,
-    rules: 3.0,
+    // ~0.65 viewport heights per rule card so the deck keeps the same pace
+    // as the old 5-card / 3.0vh version whatever the rule count is.
+    rules: RULES.length * 0.65,
     habit: 2.2,
   },
 
@@ -101,30 +105,6 @@ export const FINAL_CTA = 'Practise your second way out before you need it.'
 export const BUILT_LINE =
   'Built for the Fireworks Ultra-fast Buildathon with Claude Code on Fireworks Nexus'
 
-export const RULES = [
-  {
-    name: 'Crouch under smoke',
-    short: 'Crouch',
-    reason: 'Smoke and toxic gas rise. The air is clearer near the floor.',
-  },
-  {
-    name: 'Feel the door',
-    short: 'Door',
-    reason: 'A hot door means the fire is right behind it.',
-  },
-  {
-    name: 'Never use the lift',
-    short: 'Lift',
-    reason: 'A lift can stop between floors and trap you inside.',
-  },
-  {
-    name: 'Warn others',
-    short: 'Warn',
-    reason: 'A warning gives the people around you time to move.',
-  },
-  {
-    name: 'Never go back in',
-    short: 'No return',
-    reason: 'Once you are out, stay out. Nothing inside is worth your life.',
-  },
-]
+// The safety rules live in ONE place: src/data/rules.js. Re-exported here so
+// existing landing imports keep working.
+export { RULES }
