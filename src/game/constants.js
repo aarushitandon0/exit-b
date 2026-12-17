@@ -3271,7 +3271,7 @@ export const ABOUT = {
  * Quick answers:
  *   Quality storage ............ PERF.qualityStorageKey (localStorage)
  *   Auto-pick thresholds ....... PERF.probe.highMaxMs / mediumMaxMs, probeSeconds
- *   Preload delay .............. PERF.preloadDelayMs (after the hero has loaded)
+ *   Preload delay .............. PERF.preloadDelayMs (unused since D2: the landing no longer auto-preloads; hover only)
  *   F3 overlay ................. PERF.overlay.key / updateHz / layout / colors
  *   Error card copy ............ PERF.strings
  */

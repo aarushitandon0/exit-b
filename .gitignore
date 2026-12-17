@@ -32,6 +32,12 @@ yarn-error.log*
 pnpm-debug.log*
 *.local
 
+# personal screenshots and photos (the curated public/examples set is tracked on purpose)
+screenshots/
+Screenshot*
+Screen Shot*
+*.screenshot.png
+
 # editor / os
 .vscode/*
 !.vscode/extensions.json

@@ -8,8 +8,8 @@ import school1 from './maps/school1.json'
 import hostel1 from './maps/hostel1.json'
 
 // Code-split heavy screens (polish stage 4): the landing page loads without
-// the 3D game, editor or audio code. Each chunk is imported on demand and the
-// game chunk is preloaded after the hero has loaded / on hovering a play button.
+// the game, editor or audio code. Each chunk is imported on demand; the game
+// chunk is only preloaded when the pointer hovers a play / sample button.
 const loadGame = () => import('./game/Game.jsx')
 const loadReader = () => import('./maps/MapReader.jsx')
 const loadAbout = () => import('./About.jsx')
@@ -63,13 +63,10 @@ export default function App() {
     return () => timers.current.forEach((id) => window.clearTimeout(id))
   }, [])
 
-  // Preload the game chunk after the landing hero has loaded, and when the
-  // pointer hovers a play / sample button (so Play feels instant).
+  // Preload the game chunk only when the pointer hovers a play / sample button
+  // (so Play feels instant). The landing page itself never fetches it.
   useEffect(() => {
     if (screen !== 'landing') return
-    const timer = window.setTimeout(() => {
-      loadGame().catch(() => {})
-    }, PERF.preloadDelayMs)
     const onOver = (e) => {
       const el = e.target && e.target.closest ? e.target.closest('button, a') : null
       if (!el) return
@@ -79,7 +76,6 @@ export default function App() {
     }
     window.addEventListener('pointerover', onOver, { passive: true })
     return () => {
-      window.clearTimeout(timer)
       window.removeEventListener('pointerover', onOver)
     }
   }, [screen])
