@@ -1,23 +1,16 @@
-// Example photos for TRY AN EXAMPLE PHOTO.
+// Examples for TRY AN EXAMPLE PHOTO.
 //
-// Real photos placed in test-photos/examples/ (copied to public/examples/) are
-// picked up by the Vite glob below and go through the real on-device pipeline.
-// When that folder is empty, two synthetic floor-plan images are drawn in code
-// (dark outlined rooms, green exit boxes, a red you-are-here dot) and labelled
-// SYNTHETIC EXAMPLE. Nothing here is cached: every run re-traces the pixels.
+// The real examples are the hand-traced maps in public/examples/*.map.json.
+// Their floor-plan photos are private and stay out of the repo and the build,
+// so cards show a thumbnail drawn from the map grid and the editor opens the
+// traced map directly (no photo underlay).
+// Two synthetic floor-plan images are drawn in code (dark outlined rooms,
+// green exit boxes, a red you-are-here dot) and labelled SYNTHETIC EXAMPLE.
+// Nothing here is cached: every run re-traces the pixels.
 
 import { TRACE } from '../game/constants.js'
 
-const realModules = import.meta.glob(
-  [
-    '/test-photos/examples/*.{jpg,jpeg,png,webp,JPG,JPEG,PNG,WEBP}',
-    '/public/examples/*.{jpg,jpeg,png,webp,JPG,JPEG,PNG,WEBP}',
-  ],
-  { eager: true, query: '?url', import: 'default' },
-)
-
-// Optional hand-traced maps next to the example photos:
-// public/examples/<name>.map.json beside public/examples/<name>.png.
+// Optional hand-traced maps: public/examples/<name>.map.json.
 const preTracedModules = import.meta.glob('/public/examples/*.map.json', {
   eager: true,
   query: '?raw',
@@ -112,99 +105,100 @@ export function syntheticExamples() {
   ]
 }
 
-/** Real example photos found in test-photos/examples/ or public/examples/ (empty when none exist). */
+/** Pre-traced example maps in public/examples/ (no photos; empty when none exist). */
 export function realExampleSources() {
-  const byFile = new Map()
-  // public/examples/ wins when the same file was copied from test-photos/examples/
-  const entries = Object.entries(realModules).sort(([a], [b]) => {
-    const ap = a.startsWith('/public/') ? 0 : 1
-    const bp = b.startsWith('/public/') ? 0 : 1
-    return ap - bp || a.localeCompare(b)
-  })
-  for (const [path, url] of entries) {
-    const file = path.split('/').pop() || path
-    if (byFile.has(file)) continue
-    const base = file
-      .replace(/\.[^.]+$/, '')
-      .replace(/[-_]+/g, ' ')
-      .trim()
-      .toUpperCase()
-    const name = /^\d+$/.test(base) ? `EXAMPLE PHOTO ${base}` : base || 'EXAMPLE PHOTO'
-    const stem = file.replace(/\.[^.]+$/, '')
-    const rawMap = preTracedModules[`/public/examples/${stem}.map.json`]
+  const byStem = new Map()
+  const entries = Object.entries(preTracedModules).sort(([a], [b]) => a.localeCompare(b))
+  for (const [path, rawMap] of entries) {
+    if (typeof rawMap !== 'string') continue
     let preTraced = null
-    if (typeof rawMap === 'string') {
-      try {
-        const parsed = JSON.parse(rawMap)
-        if (parsed && Array.isArray(parsed.cells)) preTraced = parsed
-      } catch {
-        preTraced = null
-      }
+    try {
+      const parsed = JSON.parse(rawMap)
+      if (parsed && Array.isArray(parsed.cells)) preTraced = parsed
+    } catch {
+      preTraced = null
     }
-    byFile.set(file, { id: `real:${file}`, name, synthetic: false, url, preTraced })
+    if (!preTraced) continue
+    const file = path.split('/').pop() || path
+    const stem = file.replace(/\.map\.json$/, '')
+    const base = stem.replace(/[-_]+/g, ' ').trim().toUpperCase()
+    const name = /^\d+$/.test(base) ? `EXAMPLE PHOTO ${base}` : base || 'EXAMPLE PHOTO'
+    byStem.set(stem, { id: `map:${stem}`, name, synthetic: false, url: null, preTraced })
   }
-  return [...byFile.values()].sort((a, b) => a.name.localeCompare(b.name))
+  return [...byStem.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/** All examples shown in the chooser: real photos first, then synthetic ones. */
+/** All examples shown in the chooser: pre-traced maps first, then synthetic ones. */
 export function exampleSources() {
   return [...realExampleSources(), ...syntheticExamples()]
 }
 
-function imageToCanvas(img) {
-  const maxSide = TRACE.image.maxSide
-  const nw = img.naturalWidth || img.width || 1
-  const nh = img.naturalHeight || img.height || 1
-  const scale = Math.min(1, maxSide / Math.max(nw, nh))
-  const w = Math.max(1, Math.round(nw * scale))
-  const h = Math.max(1, Math.round(nh * scale))
+// Small blueprint thumbnail drawn from a map grid (rooms, corridors, exits, seat).
+const THUMB_COLORS = {
+  bg: '#0B0D10',
+  floor: '#20252C',
+  wall: '#3B434E',
+  door: '#FFB020',
+  exit: '#3DFF8F',
+  seat: '#8FB3C7',
+}
+
+export function mapThumbUrl(map) {
+  const w = map.width
+  const h = map.height
+  const cell = Math.max(2, Math.floor(Math.min(220 / w, 140 / h)))
   const canvas = document.createElement('canvas')
-  canvas.width = w
-  canvas.height = h
+  canvas.width = w * cell
+  canvas.height = h * cell
   const ctx = canvas.getContext('2d')
-  ctx.fillStyle = '#0B0D10'
-  ctx.fillRect(0, 0, w, h)
-  ctx.drawImage(img, 0, 0, w, h)
-  return canvas
+  ctx.fillStyle = THUMB_COLORS.bg
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  const cells = map.cells || []
+  for (let y = 0; y < h; y++) {
+    const row = cells[y] || ''
+    for (let x = 0; x < w; x++) {
+      const ch = row[x] || '#'
+      ctx.fillStyle =
+        ch === '#'
+          ? THUMB_COLORS.wall
+          : ch === 'D'
+            ? THUMB_COLORS.door
+            : ch === 'E'
+              ? THUMB_COLORS.exit
+              : THUMB_COLORS.floor
+      ctx.fillRect(x * cell, y * cell, cell, cell)
+    }
+  }
+  for (const ex of map.exits || []) {
+    ctx.fillStyle = THUMB_COLORS.exit
+    ctx.fillRect(ex.x * cell, ex.y * cell, cell, cell)
+  }
+  const seats = Array.isArray(map.seats) && map.seats.length > 0 ? map.seats : map.youAreHere ? [map.youAreHere] : []
+  for (const seat of seats) {
+    ctx.fillStyle = THUMB_COLORS.seat
+    const pad = Math.max(1, Math.floor(cell * 0.25))
+    ctx.fillRect(seat.x * cell + pad, seat.y * cell + pad, cell - pad * 2, cell - pad * 2)
+  }
+  return canvas.toDataURL('image/jpeg', 0.72)
 }
 
 /**
- * Resolve an example to pixels. Synthetic canvases are used as-is; real photos
- * are decoded and downscaled in memory like an upload.
+ * Resolve a drawn example to pixels. Synthetic canvases are used as-is;
+ * pre-traced map examples have no photo and open directly in the editor.
  * @returns {Promise<{canvas: HTMLCanvasElement, url: string, imageData: {data:Uint8ClampedArray,width:number,height:number}, width:number, height:number}>}
  */
 export function loadExample(example) {
-  if (example.synthetic) {
-    const canvas = example.canvas
-    const ctx = canvas.getContext('2d')
-    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-    return Promise.resolve({
-      canvas,
-      url: canvas.toDataURL('image/jpeg', TRACE.image.jpegQuality),
-      imageData,
-      width: canvas.width,
-      height: canvas.height,
-    })
+  if (!example?.synthetic || !example.canvas) {
+    return Promise.reject(new Error('example has no photo to load'))
   }
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => {
-      try {
-        const canvas = imageToCanvas(img)
-        const ctx = canvas.getContext('2d')
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-        resolve({
-          canvas,
-          url: canvas.toDataURL('image/jpeg', TRACE.image.jpegQuality),
-          imageData,
-          width: canvas.width,
-          height: canvas.height,
-        })
-      } catch (err) {
-        reject(err)
-      }
-    }
-    img.onerror = () => reject(new Error('example image could not be loaded'))
-    img.src = example.url
+  const canvas = example.canvas
+  const ctx = canvas.getContext('2d')
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  return Promise.resolve({
+    canvas,
+    url: canvas.toDataURL('image/jpeg', TRACE.image.jpegQuality),
+    imageData,
+    width: canvas.width,
+    height: canvas.height,
   })
 }

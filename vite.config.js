@@ -1,7 +1,33 @@
+import { readdirSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import readMapHandler from './api/read-map.js'
 import { MAPREAD } from './src/game/constants.js'
+
+/**
+ * The real example floor-plan photos in public/examples/ are private and never
+ * deployed. Vite copies all of public/ into dist/, so strip any image files
+ * from dist/examples after the build (the pre-traced *.map.json files stay).
+ */
+function stripPrivateExamplePhotos() {
+  return {
+    name: 'exit-b-strip-private-example-photos',
+    apply: 'build',
+    closeBundle() {
+      const dir = resolve(process.cwd(), 'dist/examples')
+      let entries = []
+      try {
+        entries = readdirSync(dir)
+      } catch {
+        return
+      }
+      for (const name of entries) {
+        if (/\.(png|jpe?g|webp)$/i.test(name)) rmSync(join(dir, name), { force: true })
+      }
+    },
+  }
+}
 
 /**
  * Mounts api/read-map.js at /api/read-map during `npm run dev`, so local
@@ -67,5 +93,5 @@ function readMapDevApi() {
 }
 
 export default defineConfig({
-  plugins: [react(), readMapDevApi()],
+  plugins: [react(), readMapDevApi(), stripPrivateExamplePhotos()],
 })

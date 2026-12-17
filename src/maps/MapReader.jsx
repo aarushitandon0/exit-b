@@ -7,7 +7,7 @@ import { traceAssist } from './traceAssist.js'
 import { warpPerspective } from './homography.js'
 import { blankMap, parseMapJson } from './editorOps.js'
 import { chooseGrid } from './photoToMap.js'
-import { exampleSources, loadExample } from './examples.js'
+import { exampleSources, loadExample, mapThumbUrl } from './examples.js'
 import './mapread.css'
 
 const C = MAPREAD.colors
@@ -400,7 +400,9 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
     if (!examples) {
       const list = exampleSources().map((e) => ({
         ...e,
-        thumb: e.synthetic ? e.canvas.toDataURL('image/jpeg', 0.72) : e.url,
+        thumb: e.synthetic
+          ? e.canvas.toDataURL('image/jpeg', 0.72)
+          : e.url || (e.preTraced ? mapThumbUrl(e.preTraced) : ''),
       }))
       setExamples(list)
     }
@@ -409,8 +411,23 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
 
   const pickExample = async (example) => {
     setExamplesOpen(false)
-    setExampleBusy(true)
     setError(null)
+    // Pre-traced map examples have no photo: open the traced map in the editor
+    // directly, with no underlay and no straighten step.
+    if (!example.synthetic && !example.url && example.preTraced) {
+      const map = parseMapJson(JSON.stringify(example.preTraced))
+      if (!map) {
+        setError({ message: TS.errorUnreadable })
+        setPhase('error')
+        return
+      }
+      clearLocal()
+      setImage(null)
+      setTraced({ map, issues: [], notes: [], preTraced: true })
+      setPhase('editor')
+      return
+    }
+    setExampleBusy(true)
     try {
       const prepared = await loadExample(example)
       if (!aliveRef.current) return

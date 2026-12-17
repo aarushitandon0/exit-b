@@ -32,11 +32,16 @@ yarn-error.log*
 pnpm-debug.log*
 *.local
 
-# personal screenshots and photos (the curated public/examples set is tracked on purpose)
+# personal screenshots and photos (the real example floor-plan photos are private;
+# only the pre-traced *.map.json files in public/examples/ are tracked)
 screenshots/
 Screenshot*
 Screen Shot*
 *.screenshot.png
+public/examples/*.png
+
+# internal working notes — never public
+CLAUDE.md
 
 # editor / os
 .vscode/*

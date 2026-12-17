@@ -1,0 +1,27 @@
+# Private floor-plan photos — never upload to a deploy
+public/examples/*.png
+test-photos/
+
+# Internal notes and reference material
+CLAUDE.md
+prompts/
+reference/
+session_log.md
+screenshots/
+Screenshot*
+Screen Shot*
+*.screenshot.png
+
+# Local dependencies, env and build artifacts
+node_modules/
+.env
+.env.*
+!.env.example
+.vercel/
+dist/
+dist-ssr/
+.vite/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
