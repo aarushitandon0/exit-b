@@ -96,7 +96,10 @@ export default function MapEditor({
   underlay = null, // { canvas } — straightened photo behind the grid
   trace = null, // optional AUTO-SUGGEST settings + button
   deviceTraced = false, // show the "TRACED ON YOUR DEVICE" honesty line
+  aiTraced = false, // show the "READ BY AI" honesty line instead
   preTraced = false, // loaded from public/examples/<name>.map.json
+  notice = null, // { kind: 'ended' | 'failed' } shown at the top (AI reader unavailable / failed)
+  onCloseNotice,
 }) {
   const [history, setHistory] = useState(() => createHistory(initialMap))
   const [tool, setTool] = useState(EDITOR.tools[0].id)
@@ -367,6 +370,31 @@ export default function MapEditor({
 
   return (
     <div className="mr-result" style={edVars()}>
+      {notice && (
+        <div className="mr-notice" role="status">
+          <div className="mr-notice-body">
+            <p className="mr-notice-title">
+              {notice.kind === 'ended' ? MR.noticeEndedTitle : MR.noticeFailedTitle}
+            </p>
+            <p className="mr-notice-text">
+              {notice.kind === 'ended' ? MR.noticeEndedBody : MR.noticeFailedBody}
+            </p>
+          </div>
+          <div className="mr-notice-actions">
+            <button
+              className="mr-btn mr-btn--primary"
+              type="button"
+              onClick={doSuggestAgain}
+              disabled={suggestBusy || !trace?.onSuggestAgain}
+            >
+              {TRACE.strings.suggestAgain}
+            </button>
+            <button className="mr-btn" type="button" onClick={onCloseNotice}>
+              {TRACE.strings.close}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="mr-result-head">
         <div>
           <p className="mr-kicker">{S.kicker}</p>
@@ -384,7 +412,11 @@ export default function MapEditor({
           {mock && <span className="mr-mock">{MR.mockBadge}</span>}
         </div>
       </div>
-      {deviceTraced && <p className="tr-device-note tr-device-note--result">{TRACE.strings.deviceNote}</p>}
+      {aiTraced ? (
+        <p className="tr-device-note tr-device-note--result">{MR.aiNote}</p>
+      ) : (
+        deviceTraced && <p className="tr-device-note tr-device-note--result">{TRACE.strings.deviceNote}</p>
+      )}
 
       <div className="mr-result-grid">
         <div className="mr-editor">

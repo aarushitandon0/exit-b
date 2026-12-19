@@ -16,9 +16,6 @@ const P = MAPREAD.preview
 const TS = TRACE.strings
 const TC = TRACE.colors
 
-// Live Fireworks reader switch — OFF by default (see MAPREAD.liveAI in constants.js).
-const LIVE_AI = Boolean(MAPREAD.liveAI)
-
 function rootVars() {
   return {
     '--mr-bg': C.bg,
@@ -72,45 +69,6 @@ function rootVars() {
     '--tr-preview-max': `${TRACE.layout.previewMax}px`,
     '--tr-slider-h': `${TRACE.layout.sliderHeight}px`,
   }
-}
-
-/** Resize a picked image in the browser for the live AI reader: long side <= maxSide, JPEG. */
-function prepareImage(file) {
-  return new Promise((resolve, reject) => {
-    if (!file || !/^image\//i.test(file.type || '')) {
-      reject(Object.assign(new Error('not an image'), { code: 'UNREADABLE' }))
-      return
-    }
-    const reader = new FileReader()
-    reader.onerror = () => reject(Object.assign(new Error('unreadable'), { code: 'UNREADABLE' }))
-    reader.onload = () => {
-      const img = new Image()
-      img.onerror = () => reject(Object.assign(new Error('unreadable'), { code: 'UNREADABLE' }))
-      img.onload = () => {
-        try {
-          const maxSide = MAPREAD.image.maxSide
-          const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
-          const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale))
-          const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale))
-          const canvas = document.createElement('canvas')
-          canvas.width = w
-          canvas.height = h
-          const ctx = canvas.getContext('2d')
-          ctx.fillStyle = C.bg
-          ctx.fillRect(0, 0, w, h)
-          ctx.drawImage(img, 0, 0, w, h)
-          const dataUrl = canvas.toDataURL('image/jpeg', MAPREAD.image.jpegQuality)
-          const base64 = dataUrl.split(',')[1] || ''
-          if (!base64) throw new Error('empty image')
-          resolve({ dataUrl, base64, width: w, height: h })
-        } catch {
-          reject(Object.assign(new Error('unreadable'), { code: 'UNREADABLE' }))
-        }
-      }
-      img.src = reader.result
-    }
-    reader.readAsDataURL(file)
-  })
 }
 
 // ---- on-device image preparation (EXIF orientation, downscale, memory only) --
@@ -209,9 +167,8 @@ function Corners() {
 
 export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [] }) {
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [phase, setPhase] = useState('pick') // pick | straighten | editor (+ live AI: tracing | result | error)
-  const [image, setImage] = useState(null) // live AI: { dataUrl, base64 } · local: prepared image
-  const [result, setResult] = useState(null) // live AI result
+  const [phase, setPhase] = useState('pick') // pick | straighten | choice | tracing | editor | error
+  const [image, setImage] = useState(null) // prepared photo (straighten step)
   const [error, setError] = useState(null)
   const [busyFile, setBusyFile] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -227,7 +184,8 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
   const [ignoredExits, setIgnoredExits] = useState([])
   const [ignoreSeat, setIgnoreSeat] = useState(false)
   const [traceResult, setTraceResult] = useState(null)
-  const [traced, setTraced] = useState(null) // { map, issues, notes } for the editor
+  const [traced, setTraced] = useState(null) // { map, issues, notes, aiTraced?, preTraced? } for the editor
+  const [notice, setNotice] = useState(null) // { kind: 'ended' | 'failed' } shown at the top of the editor
   const [blankOpen, setBlankOpen] = useState(false)
   const [examplesOpen, setExamplesOpen] = useState(false)
   const [examples, setExamples] = useState(null)
@@ -239,11 +197,42 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
   const stageTimerRef = useRef(null)
   const aliveRef = useRef(true)
   const traceReqRef = useRef(0)
+  const readReqRef = useRef(0)
+  // AI reader availability from GET /api/read-map: pending | available | unavailable | no-answer
+  const availabilityRef = useRef({ state: 'pending', reason: null })
 
   useEffect(() => {
     aliveRef.current = true
+
+    // Availability check when the upload screen opens. Never blocks the UI:
+    // the pick screen renders immediately and this resolves (or times out) in
+    // the background. No answer within status.timeoutMs counts as unavailable.
+    const statusController = new AbortController()
+    const statusTimer = window.setTimeout(() => statusController.abort(), MAPREAD.status.timeoutMs)
+    fetch('/api/read-map', { method: 'GET', signal: statusController.signal })
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error('status'))))
+      .then((payload) => {
+        if (!aliveRef.current) return
+        if (payload?.ok && payload.available === true) {
+          availabilityRef.current = { state: 'available', reason: null }
+        } else if (payload?.ok && payload.available === false) {
+          availabilityRef.current = { state: 'unavailable', reason: payload.reason ?? null }
+        } else {
+          availabilityRef.current = { state: 'no-answer', reason: null }
+        }
+      })
+      .catch(() => {
+        if (!aliveRef.current) return
+        if (availabilityRef.current.state === 'pending') {
+          availabilityRef.current = { state: 'no-answer', reason: null }
+        }
+      })
+      .finally(() => window.clearTimeout(statusTimer))
+
     return () => {
       aliveRef.current = false
+      window.clearTimeout(statusTimer)
+      statusController.abort()
       abortRef.current?.abort()
       window.clearInterval(stageTimerRef.current)
     }
@@ -254,14 +243,69 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
     stageTimerRef.current = null
   }
 
-  // ---- live AI reader (optional, off by default) ---------------------------
+  // ---- editor opening helpers ----------------------------------------------
 
-  const runRead = useCallback(async (base64) => {
+  // Opens the editor with the straightened photo underlay. Used by TRACE ON MY
+  // DEVICE, by AI failures (with a notice) and by pre-traced examples.
+  const openEditorWithPhoto = useCallback((canvas, preTraced, noticeKind = null) => {
+    let map = null
+    if (preTraced) map = parseMapJson(JSON.stringify(preTraced))
+    const isPreTraced = Boolean(map)
+    if (!map) {
+      const aspect = canvas.width && canvas.height ? canvas.width / canvas.height : 4 / 3
+      const { width, height } = chooseGrid(aspect)
+      map = blankMap(width, height)
+    }
+    setTraceResult(null)
+    setNotice(noticeKind ? { kind: noticeKind } : null)
+    setTraced({ map, issues: [], notes: [], preTraced: isPreTraced, aiTraced: false })
+    setPhase('editor')
+  }, [])
+
+  // Notice to show when AI reading is not offered after straightening:
+  // only ENDED, or a status check that got no answer. DISABLED / NO_KEY show
+  // nothing, so the flow is exactly the on-device one.
+  const noticeForAvailability = () => {
+    const av = availabilityRef.current
+    if (av.state === 'unavailable' && av.reason === 'ENDED') return 'ended'
+    if (av.state === 'no-answer') return 'failed'
+    return null
+  }
+
+  const afterStraighten = useCallback(
+    (canvas, preTraced) => {
+      if (preTraced) {
+        openEditorWithPhoto(canvas, preTraced, null)
+        return
+      }
+      if (availabilityRef.current.state === 'available') {
+        setNotice(null)
+        setPhase('choice')
+        return
+      }
+      openEditorWithPhoto(canvas, null, noticeForAvailability())
+    },
+    [openEditorWithPhoto],
+  )
+
+  // ---- AI read: READ WITH AI ------------------------------------------------
+
+  const cancelRead = () => {
+    readReqRef.current++
+    abortRef.current?.abort()
+    abortRef.current = null
+    stopStageTimer()
+    setPhase('choice')
+  }
+
+  const runRead = useCallback(async () => {
+    const canvas = straightened?.canvas
+    if (!canvas) return
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
-    setError(null)
-    setResult(null)
+    const token = ++readReqRef.current
+    setNotice(null)
     setStageIndex(0)
     setPhase('tracing')
 
@@ -271,11 +315,24 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
     }, MAPREAD.tracing.stageMs)
 
     const timeout = window.setTimeout(() => controller.abort(), MAPREAD.image.requestTimeoutMs)
+    // A cancel or a newer request bumps the token: any late reply is ignored.
+    const stillCurrent = () =>
+      aliveRef.current && readReqRef.current === token && abortRef.current === controller
+    const failToEditor = (kind) => {
+      if (!stillCurrent()) return
+      stopStageTimer()
+      abortRef.current = null
+      openEditorWithPhoto(canvas, null, kind)
+    }
+
     try {
+      const dataUrl = canvas.toDataURL('image/jpeg', MAPREAD.image.jpegQuality)
+      const base64 = dataUrl.split(',')[1] || ''
+      if (!base64) throw new Error('empty image')
       const response = await fetch('/api/read-map', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: base64 }),
+        body: JSON.stringify({ image: base64, width: canvas.width, height: canvas.height }),
         signal: controller.signal,
       })
       let payload = null
@@ -284,24 +341,32 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
       } catch {
         payload = null
       }
-      if (!aliveRef.current) return
-      if (!response.ok || !payload?.ok || !payload?.map) {
-        const message = payload?.error?.message || S.errorGeneric
-        throw Object.assign(new Error(message), { userMessage: message })
+      if (!stillCurrent()) return
+      if (response.ok && payload?.ok && payload?.map) {
+        stopStageTimer()
+        abortRef.current = null
+        setTraceResult(null)
+        setNotice(null)
+        setTraced({
+          map: payload.map,
+          issues: Array.isArray(payload.issues) ? payload.issues : [],
+          notes: Array.isArray(payload.data?.warnings) ? payload.data.warnings : [],
+          preTraced: false,
+          aiTraced: true,
+          confidence: payload.data?.confidence,
+          mock: Boolean(payload.mock),
+        })
+        setPhase('editor')
+        return
       }
-      stopStageTimer()
-      setResult(payload)
-      setPhase('result')
-    } catch (err) {
-      if (!aliveRef.current) return
-      stopStageTimer()
-      const message = err?.userMessage || S.errorGeneric
-      setError({ message })
-      setPhase('error')
+      failToEditor(payload?.error?.code === 'ACCESS_ENDED' ? 'ended' : 'failed')
+    } catch {
+      if (!stillCurrent()) return
+      failToEditor('failed')
     } finally {
       window.clearTimeout(timeout)
     }
-  }, [])
+  }, [straightened, openEditorWithPhoto])
 
   // ---- local flow state helpers --------------------------------------------
 
@@ -310,6 +375,7 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
     setStraightened(null)
     setTraceResult(null)
     setTraced(null)
+    setNotice(null)
     setIgnoredExits([])
     setIgnoreSeat(false)
     setTraceOpts({
@@ -331,23 +397,6 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
   const handleFile = useCallback(
     async (file) => {
       if (!file) return
-      if (LIVE_AI) {
-        setBusyFile(true)
-        setError(null)
-        try {
-          const prepared = await prepareImage(file)
-          if (!aliveRef.current) return
-          setImage(prepared)
-          setBusyFile(false)
-          runRead(prepared.base64)
-        } catch {
-          if (!aliveRef.current) return
-          setBusyFile(false)
-          setError({ message: S.errorUnreadable })
-          setPhase('error')
-        }
-        return
-      }
       setBusyFile(true)
       setError(null)
       try {
@@ -362,7 +411,7 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
         setPhase('error')
       }
     },
-    [runRead, startLocalImage],
+    [startLocalImage],
   )
 
   const onInputChange = (event) => {
@@ -379,19 +428,16 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
   }
 
   const reset = () => {
+    readReqRef.current++
     abortRef.current?.abort()
+    abortRef.current = null
     stopStageTimer()
     clearLocal()
     setImage(null)
-    setResult(null)
     setError(null)
     setExamplesOpen(false)
     setBlankOpen(false)
     setPhase('pick')
-  }
-
-  const retry = () => {
-    if (LIVE_AI && image?.base64) runRead(image.base64)
   }
 
   // ---- examples ------------------------------------------------------------
@@ -423,7 +469,7 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
       }
       clearLocal()
       setImage(null)
-      setTraced({ map, issues: [], notes: [], preTraced: true })
+      setTraced({ map, issues: [], notes: [], preTraced: true, aiTraced: false })
       setPhase('editor')
       return
     }
@@ -447,23 +493,6 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
 
   // ---- straighten ----------------------------------------------------------
 
-  // Default after straighten: the editor with the photo underlay and the room
-  // tools. A pre-traced example map loads when public/examples/<name>.map.json
-  // exists; otherwise the grid starts empty (outer ring, open floor).
-  const openEditorWithPhoto = useCallback((canvas, preTraced) => {
-    let map = null
-    if (preTraced) map = parseMapJson(JSON.stringify(preTraced))
-    const isPreTraced = Boolean(map)
-    if (!map) {
-      const aspect = canvas.width && canvas.height ? canvas.width / canvas.height : 4 / 3
-      const { width, height } = chooseGrid(aspect)
-      map = blankMap(width, height)
-    }
-    setTraceResult(null)
-    setTraced({ map, issues: [], notes: [], preTraced: isPreTraced })
-    setPhase('editor')
-  }, [])
-
   const applyStraighten = useCallback(
     (quad) => {
       if (!image) return
@@ -478,12 +507,12 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
         traceReqRef.current++
         setTraceResult(null)
         setStraightened(wrapCanvas(canvas))
-        openEditorWithPhoto(canvas, image.preTraced ?? null)
+        afterStraighten(canvas, image.preTraced ?? null)
       } catch {
         // degenerate quad — leave the handles where they are
       }
     },
-    [image, openEditorWithPhoto],
+    [image, afterStraighten],
   )
 
   const skipStraighten = useCallback(() => {
@@ -491,8 +520,8 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
     traceReqRef.current++
     setTraceResult(null)
     setStraightened(image)
-    openEditorWithPhoto(image.canvas, image.preTraced ?? null)
-  }, [image, openEditorWithPhoto])
+    afterStraighten(image.canvas, image.preTraced ?? null)
+  }, [image, afterStraighten])
 
   const onToggleExit = useCallback((i) => {
     setIgnoredExits((prev) => (prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]))
@@ -515,7 +544,7 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
   const chooseBlank = (spec) => {
     clearLocal()
     setImage(null)
-    setTraced({ map: blankMap(spec.width, spec.height), issues: [], notes: [] })
+    setTraced({ map: blankMap(spec.width, spec.height), issues: [], notes: [], aiTraced: false })
     setBlankOpen(false)
     setPhase('editor')
   }
@@ -529,6 +558,19 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
     onPlaySample?.(sampleMap)
   }
 
+  const traceProps = straightened
+    ? {
+        opts: traceOpts,
+        onChangeOpts: (patch) => setTraceOpts((o) => ({ ...o, ...patch })),
+        blobs: traceResult?.blobs ?? null,
+        ignoredExits,
+        onToggleExit,
+        ignoreSeat,
+        onToggleSeat,
+        onSuggestAgain: suggestAgain,
+      }
+    : null
+
   return (
     <div className="mr-screen" style={rootVars()}>
       <div className={`mr-panel mr-panel--${phase}`}>
@@ -536,9 +578,9 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
 
         {phase === 'pick' && (
           <div className="mr-pick">
-            <p className="mr-kicker">{LIVE_AI ? S.kicker : TS.kicker}</p>
-            <h1 className="mr-title">{LIVE_AI ? S.title : TS.title}</h1>
-            <p className="mr-intro">{LIVE_AI ? S.intro : TS.intro}</p>
+            <p className="mr-kicker">{TS.kicker}</p>
+            <h1 className="mr-title">{TS.title}</h1>
+            <p className="mr-intro">{TS.intro}</p>
 
             <div
               className={`mr-drop${dragOver ? ' is-over' : ''}${busyFile ? ' is-busy' : ''}`}
@@ -562,59 +604,57 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
                 +
               </span>
               <span className="mr-drop-title">{busyFile ? S.dropBusy : TS.dropTitle}</span>
-              <span className="mr-drop-hint">{LIVE_AI ? S.dropHint : TS.dropHint}</span>
+              <span className="mr-drop-hint">{TS.dropHint}</span>
               <input
                 ref={inputRef}
                 className="mr-file"
                 type="file"
-                accept={LIVE_AI ? MAPREAD.image.accept : TRACE.image.accept}
+                accept={TRACE.image.accept}
                 onChange={onInputChange}
                 tabIndex={-1}
                 aria-label={TS.dropTitle}
               />
             </div>
 
-            {!LIVE_AI && (
-              <div className="tr-pick-extras">
-                <button
-                  className="mr-btn"
-                  type="button"
-                  disabled={busyFile || exampleBusy}
-                  onClick={() => cameraRef.current?.click()}
-                >
-                  {TS.camera}
-                </button>
-                <input
-                  ref={cameraRef}
-                  className="mr-file"
-                  type="file"
-                  accept={TRACE.image.captureAccept}
-                  capture="environment"
-                  onChange={onInputChange}
-                  tabIndex={-1}
-                  aria-label={TS.camera}
-                />
-                <button
-                  className="mr-btn"
-                  type="button"
-                  disabled={exampleBusy}
-                  onClick={openExamples}
-                  aria-expanded={examplesOpen}
-                >
-                  {exampleBusy ? S.dropBusy : TS.example}
-                </button>
-                <button
-                  className="mr-btn"
-                  type="button"
-                  onClick={() => setBlankOpen((v) => !v)}
-                  aria-expanded={blankOpen}
-                >
-                  {TS.blankTitle}
-                </button>
-              </div>
-            )}
+            <div className="tr-pick-extras">
+              <button
+                className="mr-btn"
+                type="button"
+                disabled={busyFile || exampleBusy}
+                onClick={() => cameraRef.current?.click()}
+              >
+                {TS.camera}
+              </button>
+              <input
+                ref={cameraRef}
+                className="mr-file"
+                type="file"
+                accept={TRACE.image.captureAccept}
+                capture="environment"
+                onChange={onInputChange}
+                tabIndex={-1}
+                aria-label={TS.camera}
+              />
+              <button
+                className="mr-btn"
+                type="button"
+                disabled={exampleBusy}
+                onClick={openExamples}
+                aria-expanded={examplesOpen}
+              >
+                {exampleBusy ? S.dropBusy : TS.example}
+              </button>
+              <button
+                className="mr-btn"
+                type="button"
+                onClick={() => setBlankOpen((v) => !v)}
+                aria-expanded={blankOpen}
+              >
+                {TS.blankTitle}
+              </button>
+            </div>
 
-            {!LIVE_AI && blankOpen && (
+            {blankOpen && (
               <div className="tr-choice-panel">
                 <span className="tr-label">{TS.blankTitle}</span>
                 <p className="mr-ed-note">{TS.blankHint}</p>
@@ -633,7 +673,7 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
               </div>
             )}
 
-            {!LIVE_AI && examplesOpen && examples && (
+            {examplesOpen && examples && (
               <div className="tr-choice-panel tr-examples">
                 <div className="tr-choice-head">
                   <span className="tr-label">{TS.examplesTitle}</span>
@@ -687,42 +727,43 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
           />
         )}
 
-        {phase === 'editor' && traced && (
-          <MapEditor
-            initialMap={traced.map}
-            initialIssues={traced.issues}
-            modelNotes={traced.notes}
-            confidence={null}
-            mock={false}
-            deviceTraced
-            preTraced={Boolean(traced.preTraced)}
-            underlay={straightened ? { canvas: straightened.canvas } : null}
-            trace={
-              straightened
-                ? {
-                    opts: traceOpts,
-                    onChangeOpts: (patch) => setTraceOpts((o) => ({ ...o, ...patch })),
-                    blobs: traceResult?.blobs ?? null,
-                    ignoredExits,
-                    onToggleExit,
-                    ignoreSeat,
-                    onToggleSeat,
-                    onSuggestAgain: suggestAgain,
-                  }
-                : null
-            }
-            onPlayMap={onPlayMap}
-            onTryAnother={reset}
-            onPlaySample={openSample}
-          />
+        {phase === 'choice' && straightened && (
+          <div className="mr-choice">
+            <p className="mr-kicker">{S.choiceKicker}</p>
+            <h1 className="mr-title mr-title--small">{S.choiceTitle}</h1>
+            <div className="mr-choice-grid">
+              <div className="mr-choice-frame">
+                <img className="mr-choice-photo" src={straightened.url} alt={S.choicePreviewAlt} />
+              </div>
+              <div className="mr-choice-side">
+                <div className="mr-actions mr-actions--stack">
+                  <button className="mr-btn mr-btn--primary" type="button" onClick={runRead}>
+                    {S.choiceAi}
+                  </button>
+                  <button
+                    className="mr-btn"
+                    type="button"
+                    onClick={() => openEditorWithPhoto(straightened.canvas, null, null)}
+                  >
+                    {S.choiceDevice}
+                  </button>
+                </div>
+                <p className="mr-choice-note">{S.choiceNote}</p>
+              </div>
+            </div>
+          </div>
         )}
 
-        {LIVE_AI && phase === 'tracing' && (
+        {phase === 'tracing' && (
           <div className="mr-tracing">
             <div className="mr-trace-grid">
               <div className="mr-photo-frame">
-                {image?.dataUrl && (
-                  <img className="mr-photo" src={image.dataUrl} alt="Evacuation map photo being read" />
+                {(straightened?.url || image?.url) && (
+                  <img
+                    className="mr-photo"
+                    src={straightened?.url || image?.url}
+                    alt="Evacuation map photo being read"
+                  />
                 )}
                 <span className="mr-scan-trail" aria-hidden="true" />
                 <span className="mr-scan-line" aria-hidden="true" />
@@ -745,9 +786,34 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
                   ))}
                 </ul>
                 <p className="mr-trace-note">{S.tracingNote}</p>
+                <div className="mr-actions">
+                  <button className="mr-btn" type="button" onClick={cancelRead}>
+                    {S.cancel}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
+        )}
+
+        {phase === 'editor' && traced && (
+          <MapEditor
+            initialMap={traced.map}
+            initialIssues={traced.issues}
+            modelNotes={traced.notes}
+            confidence={traced.aiTraced ? traced.confidence : null}
+            mock={Boolean(traced.mock)}
+            deviceTraced={!traced.aiTraced}
+            aiTraced={Boolean(traced.aiTraced)}
+            preTraced={Boolean(traced.preTraced)}
+            underlay={straightened ? { canvas: straightened.canvas } : null}
+            trace={traceProps}
+            notice={notice}
+            onCloseNotice={() => setNotice(null)}
+            onPlayMap={onPlayMap}
+            onTryAnother={reset}
+            onPlaySample={openSample}
+          />
         )}
 
         {phase === 'error' && (
@@ -755,11 +821,6 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
             <p className="mr-kicker mr-kicker--red">{S.errorTitle}</p>
             <p className="mr-error-msg">{error?.message || S.errorGeneric}</p>
             <div className="mr-actions">
-              {LIVE_AI && (
-                <button className="mr-btn mr-btn--primary" type="button" onClick={retry}>
-                  {S.retry}
-                </button>
-              )}
               <button className="mr-btn" type="button" onClick={reset}>
                 {S.tryAnother}
               </button>
@@ -768,19 +829,6 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
               </button>
             </div>
           </div>
-        )}
-
-        {LIVE_AI && phase === 'result' && result?.map && (
-          <MapEditor
-            initialMap={result.map}
-            initialIssues={result.issues ?? []}
-            modelNotes={Array.isArray(result.data?.warnings) ? result.data.warnings : []}
-            confidence={result.data?.confidence}
-            mock={Boolean(result.mock)}
-            onPlayMap={onPlayMap}
-            onTryAnother={reset}
-            onPlaySample={openSample}
-          />
         )}
       </div>
       {pickerOpen && (

@@ -1204,3 +1204,82 @@
 .mr-findings li::marker {
   color: var(--mr-green, #3dff8f);
 }
+
+/* ---- two-choice step after straightening (AI read vs trace on device) ----- */
+.mr-choice {
+  padding: 6px 4px 4px;
+}
+.mr-choice-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 26px;
+  align-items: center;
+}
+.mr-choice-frame {
+  overflow: hidden;
+  border: 1px solid var(--mr-photo-border);
+  border-radius: 6px;
+  background: var(--mr-bg);
+}
+.mr-choice-photo {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 56vh;
+  object-fit: contain;
+}
+.mr-choice-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mr-choice-note {
+  margin: 0;
+  font-size: var(--mr-label);
+  line-height: 1.7;
+  color: var(--mr-steel-dim);
+}
+@media (max-width: 820px) {
+  .mr-choice-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- AI reader notice at the top of the editor --------------------------- */
+.mr-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--mr-amber);
+  border-left-width: 3px;
+  border-radius: 4px;
+  background: rgba(255, 176, 32, 0.08);
+}
+.mr-notice-body {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.mr-notice-title {
+  margin: 0 0 6px;
+  font-size: var(--mr-btn);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--mr-amber);
+}
+.mr-notice-text {
+  margin: 0;
+  max-width: 70ch;
+  font-size: var(--mr-label);
+  line-height: 1.7;
+  color: var(--mr-steel);
+}
+.mr-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}

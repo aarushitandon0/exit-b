@@ -3272,7 +3272,7 @@ export const ABOUT = {
     howTitle: 'HOW IT WORKS — AND ITS LIMITS',
     how: [
       'Exit B is a simplified teaching model, NOT a validated fire simulation. It is built to make a few safety habits feel real, not to predict how a real fire will spread.',
-      'The map is traced by you, on your device, from a photo of an evacuation plan on your wall. The photo never leaves the browser. A hand-traced plan is only as accurate as the tracing.',
+      'The map is traced by you, on your device, from a photo of an evacuation plan on your wall. The photo never leaves the browser. A hand-traced plan is only as accurate as the tracing. An optional AI map reader (READ WITH AI) is built into the code but switched off in this build: it would send the straightened photo to a vision model hosted by Fireworks, and its Fireworks access ended on 22 December 2026.',
       'Your usual exit — the shortest way out from your seat — is always the one blocked. That is the whole point: the drill is about the second way out.',
       'Fire spreads cell to cell, smoke fills rooms and banks down from the ceiling, closed doors slow it, and the lift is a trap. It is a game model with simple rules, not computational fire dynamics.',
       'The score, safety checklist and debrief are a teaching tool for discussion, not a compliance assessment or a substitute for your building’s official evacuation plan, wardens or local fire code.',
@@ -3280,7 +3280,7 @@ export const ABOUT = {
     ],
     builtTitle: 'HOW IT WAS BUILT',
     built:
-      'Exit B was built with Claude Code through Fireworks Nexus for the Fireworks Ultra-fast Buildathon. It runs in the browser with React, Vite and Three.js; every sound is synthesised live with the Web Audio API (there are no audio files), and the map editor, tracing and debrief all run locally with no backend.',
+      'Exit B was built with Claude Code through Fireworks Nexus for the Fireworks Ultra-fast Buildathon. It runs in the browser with React, Vite and Three.js; every sound is synthesised live with the Web Audio API (there are no audio files), and the map editor, tracing and debrief all run locally with no backend. An optional READ WITH AI map reader calls a vision model on the Fireworks API; it is built into the code but switched off in this build, because its Fireworks access ended on 22 December 2026. Claude Code ran through Nexus to build the project; the reader itself does not use Nexus.',
     teachersTitle: 'FOR SAFETY OFFICERS AND TEACHERS',
     teachers:
       'Use it as a conversation starter in a drill or a lesson. Trace your own floor plan from the evacuation map on the wall — or start from a sample building — play one round as a group, then open the debrief together. The route replay, the best route and the safety checklist give you concrete things to discuss: where the usual exit was blocked, where smoke gathered, which doors were felt before opening, and whether everyone reached the assembly point. Everything runs in the browser; the photo never leaves the device, and there is nothing to install.',
