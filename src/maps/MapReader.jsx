@@ -7,6 +7,7 @@ import { traceAssist } from './traceAssist.js'
 import { warpPerspective } from './homography.js'
 import { blankMap, parseMapJson } from './editorOps.js'
 import { chooseGrid } from './photoToMap.js'
+import { servedModelLabel } from './servedModel.js'
 import { exampleSources, loadExample, mapThumbUrl } from './examples.js'
 import './mapread.css'
 
@@ -140,7 +141,7 @@ function wrapCanvas(canvas, originalCanvas = canvas) {
 
 async function prepareLocalImage(file) {
   const decoded = await decodeImageFile(file)
-  // original-resolution copy kept only in memory (never uploaded or stored)
+  // original-resolution copy kept only in memory (never stored; sent to Fireworks only if READ WITH AI is clicked)
   const original = document.createElement('canvas')
   original.width = decoded.width
   original.height = decoded.height
@@ -353,6 +354,7 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
           notes: Array.isArray(payload.data?.warnings) ? payload.data.warnings : [],
           preTraced: false,
           aiTraced: true,
+          servedModel: servedModelLabel(payload?.servedModel),
           confidence: payload.data?.confidence,
           mock: Boolean(payload.mock),
         })
@@ -805,6 +807,7 @@ export default function MapReader({ onBack, onPlaySample, onPlayMap, samples = [
             mock={Boolean(traced.mock)}
             deviceTraced={!traced.aiTraced}
             aiTraced={Boolean(traced.aiTraced)}
+            servedModel={traced.aiTraced ? traced.servedModel || '' : ''}
             preTraced={Boolean(traced.preTraced)}
             underlay={straightened ? { canvas: straightened.canvas } : null}
             trace={traceProps}

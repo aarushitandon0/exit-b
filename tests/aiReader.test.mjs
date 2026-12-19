@@ -8,8 +8,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { photoToMap, letterExitsByDistance } from '../src/maps/photoToMap.js'
-import { MAPREAD } from '../src/game/constants.js'
-import { createReadMapHandler, readerStatus } from '../api/read-map.js'
+import { sanitizeServedModel, servedModelLabel } from '../src/maps/servedModel.js'
+import { MAPREAD, TRACE, ABOUT } from '../src/game/constants.js'
+import { createReadMapHandler, readerStatus, DEFAULT_MODEL } from '../api/read-map.js'
 
 // A "perfect" reading of test-photos/Exit-B-demo-plan.png: 3 rooms on top,
 // corridor, 3 rooms below, 6 doors, 2 exits (top wall left, bottom wall
@@ -191,10 +192,10 @@ function fakeFetch(responder) {
   return fn
 }
 
-const okModel = (content) => ({
+const okModel = (content, model = 'accounts/fireworks/models/served-model') => ({
   ok: true,
   status: 200,
-  json: async () => ({ choices: [{ message: { content }, finish_reason: 'stop' }] }),
+  json: async () => ({ model, choices: [{ message: { content }, finish_reason: 'stop' }] }),
 })
 
 const errorModel = (status, text = RAW_FIREWORKS_ERROR) => ({
@@ -253,9 +254,79 @@ test('end date: one second before liveUntil a read works and passes the photo as
   assert.equal(res.json.map.exits.find((e) => e.id === 'A').y, 0)
   assert.equal(fetchImpl.calls.length, 1)
   const sent = JSON.parse(fetchImpl.calls[0].init.body)
-  assert.equal(sent.model, 'accounts/fireworks/models/kimi-k3')
+  assert.equal(sent.model, 'auto')
   assert.equal(sent.max_tokens, MAPREAD.model.maxTokens)
+  assert.equal(res.json.servedModel, 'accounts/fireworks/models/served-model')
   assert.ok(!res.body.includes(SECRET_KEY))
+})
+
+test('default model is Nexus Auto (auto); MAP_MODEL still overrides it', async () => {
+  assert.equal(DEFAULT_MODEL, 'auto')
+  assert.equal(MAPREAD.model.defaultModel, 'auto')
+
+  const defaultFetch = fakeFetch(() => okModel(JSON.stringify(DEMO_READING)))
+  const defaultHandler = liveHandler(defaultFetch, { now: () => UNTIL - 1000 })
+  const r1 = await call(defaultHandler, makeReq({ body: { image: 'aGVsbG8=' } }))
+  assert.equal(r1.status, 200)
+  assert.equal(JSON.parse(defaultFetch.calls[0].init.body).model, 'auto')
+
+  const overrideFetch = fakeFetch(() => okModel(JSON.stringify(DEMO_READING)))
+  const overrideHandler = createReadMapHandler({
+    liveAI: true,
+    env: { FIREWORKS_API_KEY: SECRET_KEY, MAP_MODEL: 'accounts/fireworks/models/custom-vision' },
+    now: () => UNTIL - 1000,
+    fetchImpl: overrideFetch,
+  })
+  const r2 = await call(overrideHandler, makeReq({ body: { image: 'aGVsbG8=' } }))
+  assert.equal(r2.status, 200)
+  assert.equal(JSON.parse(overrideFetch.calls[0].init.body).model, 'accounts/fireworks/models/custom-vision')
+})
+
+test('servedModel: returned to the browser, sanitised, shown as the part after the last /', async () => {
+  const fetchImpl = fakeFetch(() =>
+    okModel(JSON.stringify(DEMO_READING), 'accounts/fireworks/models/deepseek-v4p1-flash-1214-ultrafast'),
+  )
+  const handler = liveHandler(fetchImpl, { now: () => UNTIL - 1000 })
+  const res = await call(handler, makeReq({ body: { image: 'aGVsbG8=' } }))
+  assert.equal(res.status, 200)
+  assert.equal(res.json.servedModel, 'accounts/fireworks/models/deepseek-v4p1-flash-1214-ultrafast')
+  assert.equal(servedModelLabel(res.json.servedModel), 'deepseek-v4p1-flash-1214-ultrafast')
+
+  // unsafe or missing names are left out of the response
+  for (const bad of ['bad model!<script>', 'a'.repeat(81), '', null, 42]) {
+    const f = fakeFetch(() => okModel(JSON.stringify(DEMO_READING), bad))
+    const h = liveHandler(f, { now: () => UNTIL - 1000 })
+    const r = await call(h, makeReq({ body: { image: 'aGVsbG8=' } }))
+    assert.equal(r.status, 200)
+    assert.equal(r.json.servedModel, undefined, `servedModel omitted for ${JSON.stringify(bad)}`)
+  }
+})
+
+test('servedModel helpers: allowed characters, 80-char cap, label after last slash', () => {
+  assert.equal(sanitizeServedModel('accounts/fireworks/models/auto-1_2.3'), 'accounts/fireworks/models/auto-1_2.3')
+  assert.equal(sanitizeServedModel('  plain  '), 'plain')
+  assert.equal(sanitizeServedModel('has space'), '')
+  assert.equal(sanitizeServedModel('bad!chars'), '')
+  assert.equal(sanitizeServedModel('a'.repeat(80)).length, 80)
+  assert.equal(sanitizeServedModel('a'.repeat(81)), '')
+  assert.equal(sanitizeServedModel(''), '')
+  assert.equal(sanitizeServedModel(null), '')
+  assert.equal(servedModelLabel('accounts/fireworks/models/deepseek-v4p1-flash-1214-ultrafast'), 'deepseek-v4p1-flash-1214-ultrafast')
+  assert.equal(servedModelLabel('auto'), 'auto')
+  assert.equal(servedModelLabel('accounts/fireworks/models/'), '')
+  assert.equal(servedModelLabel('bad!name'), '')
+})
+
+test('servedModel: the repair reply names the model when the first reply was bad JSON', async () => {
+  const fetchImpl = fakeFetch((url, init, n) =>
+    n === 1
+      ? okModel('not json', 'accounts/fireworks/models/first')
+      : okModel(JSON.stringify(DEMO_READING), 'accounts/fireworks/models/second'),
+  )
+  const handler = liveHandler(fetchImpl, { now: () => UNTIL - 1000 })
+  const res = await call(handler, makeReq({ body: { image: 'aGVsbG8=' } }))
+  assert.equal(res.status, 200)
+  assert.equal(res.json.servedModel, 'accounts/fireworks/models/second')
 })
 
 test('GET status never calls Fireworks (available, disabled, ended, no key)', async () => {
@@ -474,12 +545,48 @@ test('server switches: DISABLED, 405 for other methods, body size limit kept', a
   assert.equal(big.json.error.code, 'TOO_LARGE')
 })
 
-test('default handler is switched off in this build (liveAI false)', async () => {
-  assert.equal(MAPREAD.liveAI, false)
-  const status = await call(
-    createReadMapHandler({ liveAI: MAPREAD.liveAI }),
+test('liveAI is on: default status is available with a key, NO_KEY without one', async () => {
+  assert.equal(MAPREAD.liveAI, true)
+  const withKey = await call(
+    createReadMapHandler({ env: { FIREWORKS_API_KEY: SECRET_KEY }, now: () => UNTIL - 1000 }),
     makeReq({ method: 'GET' }),
   )
-  assert.equal(status.json.available, false)
-  assert.equal(status.json.reason, 'DISABLED')
+  assert.equal(withKey.json.available, true)
+  const noKey = await call(
+    createReadMapHandler({ env: {}, now: () => UNTIL - 1000 }),
+    makeReq({ method: 'GET' }),
+  )
+  assert.equal(noKey.json.available, false)
+  assert.equal(noKey.json.reason, 'NO_KEY')
+  const afterEnd = await call(
+    createReadMapHandler({ env: { FIREWORKS_API_KEY: SECRET_KEY }, now: () => UNTIL }),
+    makeReq({ method: 'GET' }),
+  )
+  assert.equal(afterEnd.json.available, false)
+  assert.equal(afterEnd.json.reason, 'ENDED')
+})
+
+test('reader copy: Nexus Auto wording for the two-choice note and the editor line', () => {
+  const S = MAPREAD.strings
+  assert.equal(
+    S.choiceNote,
+    'READ WITH AI sends this photo to Fireworks, where Nexus Auto chooses a model to read it. Tracing on your device does not.',
+  )
+  assert.equal(S.aiNote, 'READ BY AI. CHECK THE EXITS BEFORE YOU PLAY.')
+  assert.equal(
+    S.aiNoteNexus('deepseek-v4p1-flash-1214-ultrafast'),
+    'READ THROUGH NEXUS AUTO · deepseek-v4p1-flash-1214-ultrafast. CHECK THE EXITS BEFORE YOU PLAY.',
+  )
+})
+
+test('reader copy: privacy wording now says tracing stays local and READ WITH AI sends to Fireworks', () => {
+  assert.ok(!/never leaves this browser/i.test(TRACE.strings.intro))
+  assert.ok(/stays in your browser/i.test(TRACE.strings.intro))
+  assert.ok(/READ WITH AI/.test(TRACE.strings.intro) && /Fireworks/.test(TRACE.strings.intro) && /Nexus Auto/.test(TRACE.strings.intro))
+  const how = ABOUT.strings.how.join(' ')
+  assert.ok(!/photo never leaves the browser/i.test(how))
+  assert.ok(/keeps the photo in your browser/i.test(how))
+  assert.ok(/READ WITH AI/.test(how) && /Fireworks/.test(how) && /Nexus Auto/.test(how))
+  assert.ok(!/switched off in this build/i.test(JSON.stringify(ABOUT.strings)))
+  assert.ok(/Fireworks/.test(ABOUT.strings.built) && /Nexus Auto/.test(ABOUT.strings.built))
 })

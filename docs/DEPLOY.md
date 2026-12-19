@@ -4,23 +4,23 @@ Exit B is a static Vite site. `vercel.json` sets the framework (`vite`), build c
 (`npm run build`), output directory (`dist`), an SPA rewrite of non-file routes to
 `/index.html`, long-cache headers for hashed `/assets/*`, and `no-cache` for `index.html`.
 
-**No environment variables are needed for this build.** The AI map reader is built in but
-switched off (`MAPREAD.liveAI = false` in `src/game/constants.js`): photos are traced on the
-device, the optional `api/read-map.js` function (deployed automatically by Vercel) answers
-`503 DISABLED` to reads and `{ ok: true, available: false, reason: "DISABLED" }` to the
-status check, and it never logs or echoes the key.
+**One environment variable is needed for AI reading: `FIREWORKS_API_KEY`.** The reader is
+ON (`MAPREAD.liveAI = true` in `src/game/constants.js`) and READ WITH AI sends the
+straightened photo to the Fireworks API, where Nexus Auto (model id `auto`) chooses a model
+to read it. Add `FIREWORKS_API_KEY` in the Vercel dashboard under
+Project → Settings → Environment Variables for **Preview** and **Production** (never a
+`VITE_` name; it must stay server-side). Optionally add `MAP_MODEL` to override the default
+`auto`; make sure `MAP_READER_DISABLED` is not set to `1` and `MAP_READER_MOCK` is unset or
+`0`. Redeploy after changing variables.
+
+Without the key the status check answers `NO_KEY`, the AI option is not offered (no AI
+button, no notice) and the site behaves exactly like the on-device flow. The `api/read-map.js`
+function is deployed automatically by Vercel and never logs or echoes the key.
 
 The reader's Fireworks access ends on **22 December 2026** (`MAPREAD.liveUntil`,
 `2026-12-23T00:00:00+05:30`). The server checks its own clock, so from that moment it
-answers `ENDED` and never calls Fireworks — no redeploy is needed.
-
-**Only if you turn the reader back on** (`MAPREAD.liveAI: true`, see
-`docs/reader-tuning.md`): add `FIREWORKS_API_KEY` in the Vercel dashboard under
-Project → Settings → Environment Variables for **Preview** and **Production** (never a
-`VITE_` name; it must stay server-side). Optionally add `MAP_MODEL` to override the default
-`accounts/fireworks/models/kimi-k3`; make sure `MAP_READER_DISABLED` is not set to `1`, and
-`MAP_READER_MOCK` is unset or `0`. Redeploy after changing variables. Without the key the
-endpoint answers `NO_KEY` (status) / `500 NO_KEY` (read) and the client shows no AI button.
+answers `ENDED` and never calls Fireworks — no redeploy is needed. To turn the AI reader off
+sooner, set `MAPREAD.liveAI: false` or `MAP_READER_DISABLED=1`.
 
 All commands below are for **Windows with Git Bash**, run from the project folder:
 
@@ -71,10 +71,11 @@ Prompt wording can differ slightly between CLI versions — accept the defaults 
 - [ ] Hard refresh a deep route (e.g. `https://<your-domain>/about` and `/game`) — the app
       loads instead of a 404, no console errors, no failed requests.
 - [ ] Run one drill: pick a sample building → skip the briefing → escape to the assembly point.
-- [ ] Open DevTools → Console: 0 errors, 0 failed requests, and the Network tab shows no
-      request to `api.fireworks.ai`. With the reader switched off, the only optional call is
-      the availability check `GET /api/read-map` when the upload screen opens (it returns
-      `DISABLED` and shows no AI button or notice).
+- [ ] Open DevTools → Console: 0 errors and no failed requests. Opening the upload screen
+      calls `GET /api/read-map` (status only — no Fireworks call); no request goes to
+      `api.fireworks.ai` until READ WITH AI is clicked. With `FIREWORKS_API_KEY` set,
+      upload a plan photo, press READ WITH AI and check the editor shows
+      "READ THROUGH NEXUS AUTO · \<name\>. CHECK THE EXITS BEFORE YOU PLAY."
 - [ ] Check the link preview: in `index.html`, replace the canonical / `og:url` placeholders
       (`https://your-domain.example/`) with the live URL and change `og:image` /
       `twitter:image` to the absolute `https://<your-domain>/og-image.png`, then redeploy

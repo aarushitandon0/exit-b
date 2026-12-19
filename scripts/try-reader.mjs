@@ -13,17 +13,12 @@
 import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
 import { READER_SYSTEM_PROMPT, buildReaderPrompt } from '../src/maps/readerPrompt.js'
+import { photoToMap } from '../src/maps/photoToMap.js'
 import { extractJson } from '../api/read-map.js'
 
 const FIREWORKS_URL = 'https://api.fireworks.ai/inference/v1/chat/completions'
-const DEFAULT_MODELS = [
-  'accounts/fireworks/models/kimi-k3',
-  'accounts/fireworks/models/kimi-k3p1-pro',
-  'accounts/fireworks/models/minimax-m4',
-  'accounts/fireworks/models/glm-5p3-flash',
-]
-const INITIAL_MAX_TOKENS = 4096
-const RAISED_MAX_TOKENS = 8192
+const DEFAULT_MODELS = ['auto']
+const MAX_TOKENS_STEPS = [4096, 8192, 16384]
 
 function imageMime(path) {
   const ext = extname(path).toLowerCase()
@@ -45,33 +40,34 @@ function shortMessage(text, key) {
   return redact(text, key).replace(/\s+/g, ' ').trim().slice(0, 240)
 }
 
-async function callModel({ key, model, dataUri, maxTokens }) {
+async function callModel({ key, model, dataUri, maxTokens, useResponseFormat = true }) {
   const started = Date.now()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 60000)
   try {
+    const requestBody = {
+      model,
+      max_tokens: maxTokens,
+      temperature: 0,
+      messages: [
+        { role: 'system', content: READER_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: buildReaderPrompt() },
+            { type: 'image_url', image_url: { url: dataUri } },
+          ],
+        },
+      ],
+    }
+    if (useResponseFormat) requestBody.response_format = { type: 'json_object' }
     const response = await fetch(FIREWORKS_URL, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model,
-        max_tokens: maxTokens,
-        temperature: 0,
-        messages: [
-          { role: 'system', content: READER_SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: buildReaderPrompt() },
-              { type: 'image_url', image_url: { url: dataUri } },
-            ],
-          },
-        ],
-        response_format: { type: 'json_object' },
-      }),
+      body: JSON.stringify(requestBody),
       signal: controller.signal,
     })
     const seconds = ((Date.now() - started) / 1000).toFixed(2)
@@ -82,7 +78,12 @@ async function callModel({ key, model, dataUri, maxTokens }) {
       } catch {
         // ignore
       }
-      return { status: response.status, seconds, error: shortMessage(text || response.statusText, key) }
+      return {
+        status: response.status,
+        seconds,
+        error: shortMessage(text || response.statusText, key),
+        rawError: String(text || ''),
+      }
     }
     let payload
     try {
@@ -93,8 +94,9 @@ async function callModel({ key, model, dataUri, maxTokens }) {
     const choice = payload?.choices?.[0]
     const content = choice?.message?.content
     const finish = choice?.finish_reason ?? 'unknown'
+    const servedModel = typeof payload?.model === 'string' ? payload.model : ''
     const parsed = typeof content === 'string' ? extractJson(content) : null
-    return { status: response.status, seconds, finish, content, parsed }
+    return { status: response.status, seconds, finish, content, parsed, servedModel }
   } catch (err) {
     const seconds = ((Date.now() - started) / 1000).toFixed(2)
     if (err?.name === 'AbortError') return { status: 0, seconds, error: 'timed out after 60 s' }
@@ -104,15 +106,60 @@ async function callModel({ key, model, dataUri, maxTokens }) {
   }
 }
 
-function describe(parsed) {
+/** Pixel dimensions from a PNG or JPEG header (no dependencies). */
+function imageSize(bytes) {
+  if (bytes.length > 24 && bytes[0] === 0x89 && bytes[1] === 0x50) {
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+  }
+  if (bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) {
+        i++
+        continue
+      }
+      const marker = bytes[i + 1]
+      const len = bytes.readUInt16BE(i + 2)
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { width: bytes.readUInt16BE(i + 7), height: bytes.readUInt16BE(i + 5) }
+      }
+      i += 2 + len
+    }
+  }
+  return null
+}
+
+function describe(parsed, size) {
   const list = (v) => (Array.isArray(v) ? v.length : 0)
   const here = parsed?.youAreHere
   const hasHere = Boolean(here && typeof here === 'object' && Number.isFinite(here.x) && Number.isFinite(here.y))
+  const exitsNorm = (Array.isArray(parsed?.exits) ? parsed.exits : [])
+    .map((e) => {
+      const id = e?.printedId || e?.id || '?'
+      return `${id}@(${Math.round(e?.x)},${Math.round(e?.y)})`
+    })
+    .join(' ')
+  const seatNorm = hasHere ? `(${Math.round(here.x)},${Math.round(here.y)})` : '-'
+  let built = ''
+  if (parsed && size) {
+    try {
+      const { map, issues } = photoToMap(parsed, { imageAspect: size.width / size.height })
+      const errs = issues.filter((i) => i.level === 'error').length
+      const warns = issues.length - errs
+      const exits = map.exits.map((e) => `${e.id}@(${e.x},${e.y})`).join(' ')
+      built = `grid=${map.width}x${map.height} exits=[${exits}] seat=(${map.youAreHere.x},${map.youAreHere.y}) errors=${errs} warnings=${warns}`
+    } catch {
+      built = 'grid=BUILD_FAILED'
+    }
+  }
   return {
     areas: list(parsed?.floorAreas),
     doors: list(parsed?.doors),
     exits: list(parsed?.exits),
     here: hasHere,
+    exitsNorm,
+    seatNorm,
+    built,
   }
 }
 
@@ -146,32 +193,51 @@ async function main() {
   }
   const mime = imageMime(imagePath)
   const dataUri = `data:${mime};base64,${bytes.toString('base64')}`
+  const size = imageSize(bytes)
   const models = modelArgs.length ? modelArgs : DEFAULT_MODELS
+  if (size) console.log(`image: ${size.width}x${size.height} (aspect ${(size.width / size.height).toFixed(4)})`)
 
   for (const model of models) {
-    let maxTokens = INITIAL_MAX_TOKENS
-    let result = await callModel({ key, model, dataUri, maxTokens })
-    // If the reply was cut off by the token limit, raise max_tokens and try once more.
-    if (!result.error && result.finish === 'length' && !result.parsed) {
-      maxTokens = RAISED_MAX_TOKENS
-      result = await callModel({ key, model, dataUri, maxTokens })
-      if (!result.error) result.note = `raised max_tokens to ${maxTokens}`
+    let maxTokens = MAX_TOKENS_STEPS[0]
+    let useResponseFormat = true
+    const notes = []
+    let result = await callModel({ key, model, dataUri, maxTokens, useResponseFormat })
+    // Nexus `auto`: if the endpoint rejects response_format, retry without it
+    // (the prompt still asks for strict JSON only).
+    if (result.error && model === 'auto' && /response_format/i.test(result.rawError || result.error)) {
+      useResponseFormat = false
+      notes.push('retried without response_format')
+      result = await callModel({ key, model, dataUri, maxTokens, useResponseFormat })
+    }
+    // If the reply was cut off by the token limit, raise max_tokens and try again.
+    let step = 0
+    while (!result.error && result.finish === 'length' && !result.parsed && step < MAX_TOKENS_STEPS.length - 1) {
+      step++
+      maxTokens = MAX_TOKENS_STEPS[step]
+      notes.push(`raised max_tokens to ${maxTokens}`)
+      result = await callModel({ key, model, dataUri, maxTokens, useResponseFormat })
     }
     if (result.error) {
       console.log(`${model}: HTTP ${result.status || '-'} · ${result.seconds}s · ERROR: ${result.error}`)
       continue
     }
-    const d = describe(result.parsed)
+    const d = describe(result.parsed, size)
     const parts = [
-      `${model}: HTTP ${result.status} · ${result.seconds}s · finish_reason=${result.finish}`,
+      `${model}: HTTP ${result.status} · ${result.seconds}s · model=${result.servedModel || '-'} · finish_reason=${result.finish}`,
       `json=${result.parsed ? 'yes' : 'no'}`,
       `floorAreas=${d.areas}`,
       `doors=${d.doors}`,
       `exits=${d.exits}`,
       `youAreHere=${d.here ? 'yes' : 'no'}`,
     ]
-    if (result.note) parts.push(result.note)
+    if (notes.length) parts.push(notes.join('; '))
     console.log(parts.join(' · '))
+    if (result.parsed) {
+      console.log(`  reading: exits ${d.exitsNorm || '-'} · seat ${d.seatNorm}`)
+      if (d.built) console.log(`  built: ${d.built}`)
+      const areas = (result.parsed.floorAreas || []).map((a) => a?.label || '?').join(', ')
+      if (areas) console.log(`  areas: ${areas}`)
+    }
   }
 }
 

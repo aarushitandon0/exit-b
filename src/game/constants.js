@@ -1667,12 +1667,12 @@ export const COLORS = {
  */
 export const MAPREAD = {
   // Fireworks vision reader (api/read-map.js + fetch('/api/read-map')).
-  // The reader is built into the code but SWITCHED OFF here: this build has no
-  // Fireworks key, so the player gets the on-device flow only. Set liveAI true
-  // (with FIREWORKS_API_KEY on the server, MAP_READER_DISABLED unset, and a
-  // date before liveUntil) to turn the two-choice AI flow back on.
+  // ON: READ WITH AI sends the straightened photo to Fireworks, where Nexus
+  // Auto (model id "auto") chooses a model to read it. The server needs
+  // FIREWORKS_API_KEY (never a VITE_ name) and MAP_READER_DISABLED unset/0.
+  // Without a key, or after liveUntil, the player gets the on-device flow only.
   // See docs/reader-tuning.md.
-  liveAI: false,
+  liveAI: true,
 
   // End of AI reading (end of 22 December 2026 in India, UTC+05:30). The
   // server checks its own clock: from this moment /api/read-map answers
@@ -1693,6 +1693,7 @@ export const MAPREAD = {
   },
 
   model: {
+    defaultModel: 'auto', // Nexus Auto router id (the model that served the request is returned as servedModel)
     maxTokens: 4096, // explicit output cap so the JSON is not cut off
   },
 
@@ -1805,10 +1806,11 @@ export const MAPREAD = {
     choiceTitle: 'Read this plan with AI, or trace it yourself.',
     choiceAi: 'READ WITH AI',
     choiceDevice: 'TRACE ON MY DEVICE',
-    choiceNote: 'READ WITH AI sends this photo to a vision model hosted by Fireworks. Tracing on your device does not.',
+    choiceNote: 'READ WITH AI sends this photo to Fireworks, where Nexus Auto chooses a model to read it. Tracing on your device does not.',
     choicePreviewAlt: 'Straightened evacuation plan',
     cancel: 'CANCEL',
     aiNote: 'READ BY AI. CHECK THE EXITS BEFORE YOU PLAY.',
+    aiNoteNexus: (name) => `READ THROUGH NEXUS AUTO · ${name}. CHECK THE EXITS BEFORE YOU PLAY.`,
     noticeEndedTitle: 'AI MAP READING HAS ENDED',
     noticeEndedBody:
       'The AI reader ran on Fireworks during the Ultra-fast Buildathon in December 2026, and that access is now over. You can still build your map: press AUTO-SUGGEST for a quick start, or trace the rooms, doors and exits yourself.',
@@ -1832,10 +1834,11 @@ export const MAPREAD = {
 }
 
 /**
- * TRACE — on-device photo tracing flow: upload → straighten → TRACE ASSIST →
- * editor with the photo underlay. Everything runs in the browser; the image
- * is never uploaded, stored or logged. All new strings, colours, timings and
- * thresholds live here.
+ * TRACE — on-device photo tracing flow: upload → straighten → TRACE ON MY
+ * DEVICE (or READ WITH AI) → editor with the photo underlay. Tracing on the
+ * device runs in the browser; the image is never uploaded, stored or logged.
+ * Only the READ WITH AI button sends the straightened photo to Fireworks
+ * (MAPREAD above). All new strings, colours, timings and thresholds live here.
  *
  * Quick answers:
  *   Default wall threshold .... TRACE.assist.darkness (lower = more lines found)
@@ -1917,7 +1920,7 @@ export const TRACE = {
     kicker: 'TRACE YOUR PLAN',
     title: 'Turn your evacuation map into a drill.',
     intro:
-      'Photograph the evacuation plan on your wall. Straighten it, then trace the rooms, doors and exits over the photo on your device. The photo never leaves this browser.',
+      'Photograph the evacuation plan on your wall. Straighten it, then trace the rooms, doors and exits over the photo on your device — the photo stays in your browser. Or press READ WITH AI to send the straightened photo to Fireworks, where Nexus Auto chooses a model to read it.',
     dropTitle: 'DROP A PHOTO OF YOUR EVACUATION MAP',
     dropHint: 'or click to choose a JPG or PNG · resized to 1400 px in your browser',
     camera: 'USE CAMERA',
@@ -3272,7 +3275,7 @@ export const ABOUT = {
     howTitle: 'HOW IT WORKS — AND ITS LIMITS',
     how: [
       'Exit B is a simplified teaching model, NOT a validated fire simulation. It is built to make a few safety habits feel real, not to predict how a real fire will spread.',
-      'The map is traced by you, on your device, from a photo of an evacuation plan on your wall. The photo never leaves the browser. A hand-traced plan is only as accurate as the tracing. An optional AI map reader (READ WITH AI) is built into the code but switched off in this build: it would send the straightened photo to a vision model hosted by Fireworks, and its Fireworks access ended on 22 December 2026.',
+      'The map is traced by you, on your device, from a photo of an evacuation plan on your wall; tracing on your device keeps the photo in your browser. A hand-traced plan is only as accurate as the tracing. You can also press READ WITH AI, which sends the straightened photo to Fireworks, where Nexus Auto chooses a model to read it — the photo leaves your browser only when you choose that button. AI reading stops on 22 December 2026.',
       'Your usual exit — the shortest way out from your seat — is always the one blocked. That is the whole point: the drill is about the second way out.',
       'Fire spreads cell to cell, smoke fills rooms and banks down from the ceiling, closed doors slow it, and the lift is a trap. It is a game model with simple rules, not computational fire dynamics.',
       'The score, safety checklist and debrief are a teaching tool for discussion, not a compliance assessment or a substitute for your building’s official evacuation plan, wardens or local fire code.',
@@ -3280,10 +3283,10 @@ export const ABOUT = {
     ],
     builtTitle: 'HOW IT WAS BUILT',
     built:
-      'Exit B was built with Claude Code through Fireworks Nexus for the Fireworks Ultra-fast Buildathon. It runs in the browser with React, Vite and Three.js; every sound is synthesised live with the Web Audio API (there are no audio files), and the map editor, tracing and debrief all run locally with no backend. An optional READ WITH AI map reader calls a vision model on the Fireworks API; it is built into the code but switched off in this build, because its Fireworks access ended on 22 December 2026. Claude Code ran through Nexus to build the project; the reader itself does not use Nexus.',
+      'Exit B was built with Claude Code through Fireworks Nexus for the Fireworks Ultra-fast Buildathon. It runs in the browser with React, Vite and Three.js; every sound is synthesised live with the Web Audio API (there are no audio files), and the map editor, tracing and debrief all run locally with no backend. READ WITH AI sends the straightened photo to Fireworks, where Nexus Auto chooses a vision model to read it; AI reading stops on 22 December 2026.',
     teachersTitle: 'FOR SAFETY OFFICERS AND TEACHERS',
     teachers:
-      'Use it as a conversation starter in a drill or a lesson. Trace your own floor plan from the evacuation map on the wall — or start from a sample building — play one round as a group, then open the debrief together. The route replay, the best route and the safety checklist give you concrete things to discuss: where the usual exit was blocked, where smoke gathered, which doors were felt before opening, and whether everyone reached the assembly point. Everything runs in the browser; the photo never leaves the device, and there is nothing to install.',
+      'Use it as a conversation starter in a drill or a lesson. Trace your own floor plan from the evacuation map on the wall — or start from a sample building — play one round as a group, then open the debrief together. The route replay, the best route and the safety checklist give you concrete things to discuss: where the usual exit was blocked, where smoke gathered, which doors were felt before opening, and whether everyone reached the assembly point. Everything runs in the browser; tracing keeps the photo on your device (READ WITH AI is the only step that sends the photo to Fireworks), and there is nothing to install.',
     creditsTitle: 'CREDITS',
     credits: [
       'Textures: Poly Haven CC0 assets (see public/textures/CREDITS.md).',

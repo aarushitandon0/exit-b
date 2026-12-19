@@ -25,6 +25,7 @@ import {
   blockedExitForSeat,
 } from './editorOps.js'
 import { seatsOf } from './seats.js'
+import { servedModelLabel } from './servedModel.js'
 import EditorCanvas from './EditorCanvas.jsx'
 
 const S = EDITOR.strings
@@ -97,6 +98,7 @@ export default function MapEditor({
   trace = null, // optional AUTO-SUGGEST settings + button
   deviceTraced = false, // show the "TRACED ON YOUR DEVICE" honesty line
   aiTraced = false, // show the "READ BY AI" honesty line instead
+  servedModel = '', // model that served the AI read (shown as "READ THROUGH NEXUS AUTO · <name>")
   preTraced = false, // loaded from public/examples/<name>.map.json
   notice = null, // { kind: 'ended' | 'failed' } shown at the top (AI reader unavailable / failed)
   onCloseNotice,
@@ -413,7 +415,9 @@ export default function MapEditor({
         </div>
       </div>
       {aiTraced ? (
-        <p className="tr-device-note tr-device-note--result">{MR.aiNote}</p>
+        <p className="tr-device-note tr-device-note--result">
+          {servedModelLabel(servedModel) ? MR.aiNoteNexus(servedModelLabel(servedModel)) : MR.aiNote}
+        </p>
       ) : (
         deviceTraced && <p className="tr-device-note tr-device-note--result">{TRACE.strings.deviceNote}</p>
       )}

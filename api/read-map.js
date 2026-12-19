@@ -21,6 +21,7 @@
 
 import { MAPREAD } from '../src/game/constants.js'
 import { photoToMap } from '../src/maps/photoToMap.js'
+import { sanitizeServedModel } from '../src/maps/servedModel.js'
 import {
   READER_SYSTEM_PROMPT,
   REPAIR_SYSTEM_PROMPT,
@@ -32,9 +33,10 @@ import {
 export const config = { maxDuration: 60 }
 
 const FIREWORKS_URL = 'https://api.fireworks.ai/inference/v1/chat/completions'
-// Default model. The Part 1 model bake-off could not run without a key, so the
-// existing default is kept; MAP_MODEL overrides it.
-export const DEFAULT_MODEL = 'accounts/fireworks/models/kimi-k3'
+// Default model: Nexus Auto (the Nexus router, model id "auto"). It picks a
+// model per request and the response's `model` field names the one that served
+// it. MAP_MODEL still overrides this.
+export const DEFAULT_MODEL = MAPREAD.model.defaultModel
 const MAX_BODY_BYTES = MAPREAD.image.maxBodyBytes
 
 // HTTP statuses returned to the browser for our own error codes.
@@ -248,7 +250,8 @@ async function callFireworks({ fetchImpl, key, model, messages, timeoutMs }) {
     }
     const content = payload?.choices?.[0]?.message?.content
     if (typeof content !== 'string' || !content.trim()) throw new ReaderError('MODEL_ERROR')
-    return content
+    // Name of the model that actually served the request (sanitised; '' if absent/unsafe).
+    return { content, servedModel: sanitizeServedModel(payload?.model) }
   } finally {
     clearTimeout(timer)
   }
@@ -405,14 +408,17 @@ export function createReadMapHandler(options = {}) {
     ]
 
     let text
+    let servedModel = ''
     try {
-      text = await callFireworks({
+      const first = await callFireworks({
         fetchImpl,
         key,
         model,
         messages,
         timeoutMs: Math.min(budgetMs, remaining()),
       })
+      text = first.content
+      servedModel = first.servedModel
     } catch (err) {
       const code = err?.code || 'MODEL_ERROR'
       console.warn('[read-map]', code, err?.status || 0)
@@ -440,7 +446,8 @@ export function createReadMapHandler(options = {}) {
           ],
           timeoutMs: Math.min(budgetMs, left),
         })
-        data = extractJson(repaired)
+        data = extractJson(repaired.content)
+        if (repaired.servedModel) servedModel = repaired.servedModel
       } catch (err) {
         const code = err?.code || 'MODEL_ERROR'
         console.warn('[read-map]', code, err?.status || 0)
@@ -455,7 +462,9 @@ export function createReadMapHandler(options = {}) {
 
     try {
       const { map, issues } = photoToMap(data, buildOpts)
-      send(res, 200, { ok: true, model, data, map, issues })
+      const payload = { ok: true, model, data, map, issues }
+      if (servedModel) payload.servedModel = servedModel
+      send(res, 200, payload)
     } catch {
       sendError(res, 500, 'BUILD_ERROR')
     }
