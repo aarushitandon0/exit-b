@@ -1666,18 +1666,61 @@ export const COLORS = {
  * Grid size tunables live in src/maps/photoToMap.js (export GRID).
  */
 export const MAPREAD = {
-  // Live Fireworks vision reader (api/read-map.js + fetch('/api/read-map')).
-  // OFF by default: the shipped game traces photos on-device (TRACE below).
-  // Set to true (and set FIREWORKS_API_KEY in .env, MAP_READER_DISABLED unset)
-  // to bring the server-side reader back. See docs/reader-tuning.md.
+  // Fireworks vision reader (api/read-map.js + fetch('/api/read-map')).
+  // The reader is built into the code but SWITCHED OFF here: this build has no
+  // Fireworks key, so the player gets the on-device flow only. Set liveAI true
+  // (with FIREWORKS_API_KEY on the server, MAP_READER_DISABLED unset, and a
+  // date before liveUntil) to turn the two-choice AI flow back on.
+  // See docs/reader-tuning.md.
   liveAI: false,
+
+  // End of AI reading (end of 22 December 2026 in India, UTC+05:30). The
+  // server checks its own clock: from this moment /api/read-map answers
+  // 503 ENDED and never calls Fireworks, with no redeploy needed.
+  liveUntil: '2026-12-23T00:00:00+05:30',
 
   image: {
     maxSide: 1568, // px, longest side after browser-side resize
     jpegQuality: 0.8, // browser-side JPEG compression
     maxBodyBytes: 4 * 1024 * 1024, // server rejects request bodies over ~4 MB
-    requestTimeoutMs: 55000, // client gives up before the 40 s model timeout + retry
+    maxDimension: 10000, // px, sensible upper bound for client-sent width / height
+    requestTimeoutMs: 45000, // browser gives up at 45 s (server budget is 40 s)
     accept: 'image/*',
+  },
+
+  server: {
+    requestBudgetMs: 40000, // whole request incl. one JSON repair must finish within this
+  },
+
+  model: {
+    maxTokens: 4096, // explicit output cap so the JSON is not cut off
+  },
+
+  status: {
+    timeoutMs: 4000, // availability check: give up after this and treat as unavailable
+  },
+
+  // Best-effort in-memory limit per IP address on the public endpoint. Serverless
+  // instances do not share memory, so this only slows a single warm instance.
+  rateLimit: {
+    maxReads: 6, // POST read requests per IP ...
+    windowMs: 10 * 60 * 1000, // ... in 10 minutes
+  },
+
+  // Own short error messages only — Fireworks' raw error text is never returned.
+  errorMessages: {
+    DISABLED: 'The live map reader is off. Photos are traced on your device.',
+    ENDED: 'AI map reading has ended. Trace the plan on your device instead.',
+    NO_KEY: 'The map reader is not set up on this server.',
+    ACCESS_ENDED: 'AI map reading has ended.',
+    BUSY: 'The map reader is busy right now. Try again in a few minutes.',
+    MODEL_TIMEOUT: 'The map reader took too long to answer. Try again.',
+    MODEL_ERROR: 'The map reader could not read this photo. Try again.',
+    BAD_JSON: 'The model did not return a valid reading. Try a clearer photo.',
+    BUILD_ERROR: 'The reading could not be turned into a map.',
+    BAD_REQUEST: 'Body must be JSON: { "image": "<base64 jpeg>", "width": n, "height": n }.',
+    TOO_LARGE: 'The photo is too large. Keep the request under about 4 MB.',
+    FORBIDDEN: 'This request did not come from this site.',
   },
 
   tracing: {
@@ -1757,6 +1800,21 @@ export const MAPREAD = {
     errorPrefix: 'ERROR',
     warningPrefix: 'WARN',
     seatLabel: 'YOU ARE HERE',
+    // two-choice step after straightening (one flow: AI or on-device tracing)
+    choiceKicker: 'STEP 3 · CHOOSE HOW TO READ',
+    choiceTitle: 'Read this plan with AI, or trace it yourself.',
+    choiceAi: 'READ WITH AI',
+    choiceDevice: 'TRACE ON MY DEVICE',
+    choiceNote: 'READ WITH AI sends this photo to a vision model hosted by Fireworks. Tracing on your device does not.',
+    choicePreviewAlt: 'Straightened evacuation plan',
+    cancel: 'CANCEL',
+    aiNote: 'READ BY AI. CHECK THE EXITS BEFORE YOU PLAY.',
+    noticeEndedTitle: 'AI MAP READING HAS ENDED',
+    noticeEndedBody:
+      'The AI reader ran on Fireworks during the Ultra-fast Buildathon in December 2026, and that access is now over. You can still build your map: press AUTO-SUGGEST for a quick start, or trace the rooms, doors and exits yourself.',
+    noticeFailedTitle: 'THE AI READER COULD NOT READ THIS PLAN RIGHT NOW',
+    noticeFailedBody:
+      'Your photo is still here. Press AUTO-SUGGEST for a quick start, or trace the rooms, doors and exits yourself.',
   },
 
   layout: {

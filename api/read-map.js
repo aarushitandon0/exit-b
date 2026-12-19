@@ -1,17 +1,23 @@
-// POST /api/read-map — reads a photo of an evacuation map with a Fireworks
-// vision model, then turns the model's description into the game's map JSON.
+// /api/read-map — reads a photo of an evacuation map with a Fireworks vision
+// model, then turns the model's description into the game's map JSON.
 //
 // Vercel-style serverless handler (default export). The same handler is mounted
 // at /api/read-map by the Vite dev server plugin in vite.config.js.
 //
-// Body:    { "image": "<base64 jpeg>" }
-// Success: { ok: true, model, data, map, issues, mock? }
-// Failure: { ok: false, error: { code, message } }
+// GET  /api/read-map  -> { ok: true, available: true }
+//                        or { ok: true, available: false, reason: ENDED | DISABLED | NO_KEY }
+// POST /api/read-map  body: { "image": "<base64 jpeg>", "width": n, "height": n }
+//                     success: { ok: true, model, data, map, issues, mock? }
+//                     failure: { ok: false, error: { code, message } }  (our own short message only)
 //
 // Env (server only — never exposed to the client):
 //   FIREWORKS_API_KEY  required for real reads (never logged, never sent to the browser)
 //   MAP_MODEL          optional model id override (default below)
+//   MAP_READER_DISABLED=1  server switch that turns the reader off
 //   MAP_READER_MOCK=1  skip the model and return a hand-written valid reading
+//
+// The reader stops by itself at MAPREAD.liveUntil (src/game/constants.js):
+// the server checks its own clock on every request, so no redeploy is needed.
 
 import { MAPREAD } from '../src/game/constants.js'
 import { photoToMap } from '../src/maps/photoToMap.js'
@@ -22,16 +28,24 @@ import {
   buildRepairPrompt,
 } from '../src/maps/readerPrompt.js'
 
-// Vercel: allow up to 60 s so the 40 s model timeout + one JSON repair can finish.
+// Vercel: allow up to 60 s so the 40 s request budget + one JSON repair can finish.
 export const config = { maxDuration: 60 }
 
 const FIREWORKS_URL = 'https://api.fireworks.ai/inference/v1/chat/completions'
-// Chosen from the Fireworks model library (Dec 2026): Kimi K3 is a serverless
-// vision-language model with a 1M context, the model used in Fireworks' own
-// vision docs examples, and supports JSON mode via response_format.
-const DEFAULT_MODEL = 'accounts/fireworks/models/kimi-k3'
-const MODEL_TIMEOUT_MS = 40000
+// Default model. The Part 1 model bake-off could not run without a key, so the
+// existing default is kept; MAP_MODEL overrides it.
+export const DEFAULT_MODEL = 'accounts/fireworks/models/kimi-k3'
 const MAX_BODY_BYTES = MAPREAD.image.maxBodyBytes
+
+// HTTP statuses returned to the browser for our own error codes.
+const ERROR_HTTP = {
+  ACCESS_ENDED: 503,
+  BUSY: 429,
+  MODEL_TIMEOUT: 504,
+  MODEL_ERROR: 502,
+  BAD_JSON: 422,
+  BUILD_ERROR: 500,
+}
 
 // Hand-written model output used when MAP_READER_MOCK=1. It goes through the
 // exact same photoToMap() builder as a real reading, so the whole UI works
@@ -51,8 +65,8 @@ const MOCK_MODEL_OUTPUT = {
     { x: 690, y: 590 },
   ],
   exits: [
-    { id: 'A', x: 100, y: 530, label: 'EXIT A' },
-    { id: 'B', x: 900, y: 530, label: 'EXIT B' },
+    { id: 'A', printedId: 'A', x: 100, y: 530, label: 'EXIT A' },
+    { id: 'B', printedId: 'B', x: 900, y: 530, label: 'EXIT B' },
   ],
   lifts: [{ x: 180, y: 200 }],
   stairs: [{ x: 820, y: 820 }],
@@ -62,6 +76,15 @@ const MOCK_MODEL_OUTPUT = {
   warnings: [],
 }
 
+const isTruthyFlag = (value) => {
+  const flag = String(value ?? '').trim().toLowerCase()
+  return flag === '1' || flag === 'true' || flag === 'yes'
+}
+
+function errorMessage(code) {
+  return MAPREAD.errorMessages[code] || 'The map reader could not answer. Try again.'
+}
+
 function send(res, status, payload) {
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -69,8 +92,8 @@ function send(res, status, payload) {
   res.end(JSON.stringify(payload))
 }
 
-function sendError(res, status, code, message) {
-  send(res, status, { ok: false, error: { code, message } })
+function sendError(res, status, code) {
+  send(res, status, { ok: false, error: { code, message: errorMessage(code) } })
 }
 
 async function readRawBody(req) {
@@ -100,7 +123,7 @@ async function readRawBody(req) {
 }
 
 /** Pulls the JSON object out of a model reply (tolerates fences / stray prose). */
-function extractJson(text) {
+export function extractJson(text) {
   if (typeof text !== 'string') return null
   let s = text.trim()
   if (!s) return null
@@ -126,13 +149,71 @@ function extractJson(text) {
   return null
 }
 
-async function callFireworks(key, model, messages, timeoutMs) {
+/**
+ * Availability at a given moment. Pure: the clock, config and env are inputs,
+ * so tests can set the time. Order: DISABLED, ENDED, NO_KEY.
+ *
+ * @param {number} nowMs current time in ms since the epoch
+ * @param {{ liveAI?: boolean, liveUntil?: string, disabledByEnv?: boolean, hasKey?: boolean, env?: object }} [opts]
+ * @returns {{ available: boolean, reason: 'DISABLED'|'ENDED'|'NO_KEY'|null }}
+ */
+export function readerStatus(nowMs, opts = {}) {
+  const env = opts.env ?? process.env
+  const liveAI = opts.liveAI ?? MAPREAD.liveAI
+  const liveUntil = opts.liveUntil ?? MAPREAD.liveUntil
+  const disabledByEnv = opts.disabledByEnv ?? isTruthyFlag(env.MAP_READER_DISABLED)
+  const hasKey = opts.hasKey ?? Boolean((env.FIREWORKS_API_KEY || '').trim())
+  if (!liveAI || disabledByEnv) return { available: false, reason: 'DISABLED' }
+  const until = Date.parse(liveUntil)
+  if (Number.isFinite(until) && nowMs >= until) return { available: false, reason: 'ENDED' }
+  if (!hasKey) return { available: false, reason: 'NO_KEY' }
+  return { available: true, reason: null }
+}
+
+/** A request whose Origin header is present must come from this same host. */
+function originAllowed(req) {
+  const origin = req.headers?.origin
+  if (origin === undefined || origin === '') return true
+  const forwarded = String(req.headers?.['x-forwarded-host'] ?? '').split(',')[0].trim()
+  const host = String(forwarded || req.headers?.host || '')
+    .trim()
+    .toLowerCase()
+  if (!host) return false
+  try {
+    return new URL(String(origin)).host.toLowerCase() === host
+  } catch {
+    return false
+  }
+}
+
+function clientIp(req) {
+  const forwarded = String(req.headers?.['x-forwarded-for'] ?? '').split(',')[0].trim()
+  return forwarded || req.socket?.remoteAddress || 'unknown'
+}
+
+/** "Sensible positive number" pixel dimension from the browser, or null. */
+function parseDimension(value) {
+  const n = typeof value === 'string' && value.trim() ? Number(value) : value
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return null
+  if (n > MAPREAD.image.maxDimension) return null
+  return n
+}
+
+class ReaderError extends Error {
+  constructor(code, status = 0) {
+    super(code)
+    this.code = code
+    this.status = status
+  }
+}
+
+async function callFireworks({ fetchImpl, key, model, messages, timeoutMs }) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
   try {
     let response
     try {
-      response = await fetch(FIREWORKS_URL, {
+      response = await fetchImpl(FIREWORKS_URL, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${key}`,
@@ -141,199 +222,244 @@ async function callFireworks(key, model, messages, timeoutMs) {
         body: JSON.stringify({
           model,
           messages,
+          max_tokens: MAPREAD.model.maxTokens,
+          temperature: 0,
           response_format: { type: 'json_object' },
         }),
         signal: controller.signal,
       })
     } catch (err) {
-      if (err?.name === 'AbortError') {
-        const e = new Error('The map reader timed out.')
-        e.code = 'MODEL_TIMEOUT'
-        throw e
-      }
-      const e = new Error('Could not reach the map reader.')
-      e.code = 'MODEL_ERROR'
-      throw e
+      if (err?.name === 'AbortError') throw new ReaderError('MODEL_TIMEOUT')
+      throw new ReaderError('MODEL_ERROR')
     }
     if (!response.ok) {
-      let detail = ''
-      try {
-        detail = (await response.text()).slice(0, 240)
-      } catch {
-        // ignore
-      }
-      const e = new Error(
-        `The map reader returned an error (HTTP ${response.status}).${detail ? ` ${detail}` : ''}`,
-      )
-      e.code = 'MODEL_ERROR'
-      throw e
+      // Never read or forward Fireworks' own error text.
+      const status = response.status
+      if (status === 401 || status === 402 || status === 403) throw new ReaderError('ACCESS_ENDED', status)
+      if (status === 429) throw new ReaderError('BUSY', status)
+      throw new ReaderError('MODEL_ERROR', status)
     }
     let payload
     try {
       payload = await response.json()
     } catch (err) {
-      if (err?.name === 'AbortError') {
-        const e = new Error('The map reader timed out.')
-        e.code = 'MODEL_TIMEOUT'
-        throw e
-      }
-      const e = new Error('The map reader returned an unreadable response.')
-      e.code = 'MODEL_ERROR'
-      throw e
+      if (err?.name === 'AbortError') throw new ReaderError('MODEL_TIMEOUT')
+      throw new ReaderError('MODEL_ERROR')
     }
     const content = payload?.choices?.[0]?.message?.content
-    if (typeof content !== 'string' || !content.trim()) {
-      const e = new Error('The map reader returned an empty reply.')
-      e.code = 'MODEL_ERROR'
-      throw e
-    }
+    if (typeof content !== 'string' || !content.trim()) throw new ReaderError('MODEL_ERROR')
     return content
   } finally {
     clearTimeout(timer)
   }
 }
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST')
-    sendError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST with { "image": "<base64 jpeg>" }.')
-    return
+/**
+ * Creates a handler with injectable clock / env / fetch, so Node tests can use
+ * a fake fetch and no key. The default export below is the production handler.
+ */
+export function createReadMapHandler(options = {}) {
+  const env = options.env ?? process.env
+  const liveAI = options.liveAI ?? MAPREAD.liveAI
+  const liveUntil = options.liveUntil ?? MAPREAD.liveUntil
+  const now = options.now ?? (() => Date.now())
+  const fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args))
+  const budgetMs = options.budgetMs ?? MAPREAD.server.requestBudgetMs
+  const rateMax = options.rateLimit?.maxReads ?? MAPREAD.rateLimit.maxReads
+  const rateWindowMs = options.rateLimit?.windowMs ?? MAPREAD.rateLimit.windowMs
+
+  // Best effort only: serverless instances do not share memory, so this limit
+  // is per warm instance and resets on a cold start.
+  const hits = new Map()
+  const takeRateSlot = (ip) => {
+    const t = now()
+    const recent = (hits.get(ip) || []).filter((ts) => t - ts < rateWindowMs)
+    if (recent.length >= rateMax) {
+      hits.set(ip, recent)
+      return false
+    }
+    recent.push(t)
+    hits.set(ip, recent)
+    return true
   }
 
-  // Server switch: the live reader is optional and OFF by default. It answers
-  // only when MAPREAD.liveAI is true (src/game/constants.js) and the server
-  // switch MAP_READER_DISABLED is not set to 1/true/yes.
-  const disabledFlag = String(process.env.MAP_READER_DISABLED ?? '').trim().toLowerCase()
-  const disabledByEnv = disabledFlag === '1' || disabledFlag === 'true' || disabledFlag === 'yes'
-  if (!MAPREAD.liveAI || disabledByEnv) {
-    sendError(
-      res,
-      503,
-      'DISABLED',
-      'The live map reader is off. Photos are traced on your device. See docs/reader-tuning.md.',
-    )
-    return
-  }
+  return async function handleReadMap(req, res) {
+    const method = req.method
 
-  // ---- body + image --------------------------------------------------------
-  let raw
-  try {
-    raw = await readRawBody(req)
-  } catch (err) {
-    if (err?.code === 'TOO_LARGE') {
-      sendError(res, 413, 'TOO_LARGE', 'The photo is too large. Keep the request under about 4 MB.')
+    // ---- status check (GET): no Fireworks call, reveals nothing about the key)
+    if (method === 'GET') {
+      if (!originAllowed(req)) {
+        sendError(res, 403, 'FORBIDDEN')
+        return
+      }
+      const status = readerStatus(now(), { liveAI, liveUntil, env })
+      if (status.available) send(res, 200, { ok: true, available: true })
+      else send(res, 200, { ok: true, available: false, reason: status.reason })
       return
     }
-    sendError(res, 400, 'BAD_REQUEST', 'Could not read the request body.')
-    return
-  }
-  if (raw.length > MAX_BODY_BYTES) {
-    sendError(res, 413, 'TOO_LARGE', 'The photo is too large. Keep the request under about 4 MB.')
-    return
-  }
-  let body
-  try {
-    body = typeof raw === 'string' && raw.trim() ? JSON.parse(raw) : null
-  } catch {
-    body = null
-  }
-  if (!body || typeof body !== 'object') {
-    sendError(res, 400, 'BAD_REQUEST', 'Body must be JSON: { "image": "<base64 jpeg>" }.')
-    return
-  }
-  const image =
-    typeof body.image === 'string'
-      ? body.image.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim()
-      : ''
-  if (!image) {
-    sendError(res, 400, 'BAD_REQUEST', 'Missing "image" (base64 JPEG) in the request body.')
-    return
-  }
 
-  // ---- mock mode: no key, no network --------------------------------------
-  const mockFlag = String(process.env.MAP_READER_MOCK ?? '').toLowerCase()
-  if (mockFlag === '1' || mockFlag === 'true') {
-    const { map, issues } = photoToMap(MOCK_MODEL_OUTPUT)
-    send(res, 200, { ok: true, mock: true, model: 'mock', data: MOCK_MODEL_OUTPUT, map, issues })
-    return
-  }
-
-  // ---- real mode: Fireworks vision model ----------------------------------
-  const key = (process.env.FIREWORKS_API_KEY || '').trim()
-  if (!key) {
-    sendError(
-      res,
-      500,
-      'NO_KEY',
-      'FIREWORKS_API_KEY is not set on the server. Add it to .env and restart the dev server.',
-    )
-    return
-  }
-  const model = (process.env.MAP_MODEL || '').trim() || DEFAULT_MODEL
-  const started = Date.now()
-
-  const messages = [
-    { role: 'system', content: READER_SYSTEM_PROMPT },
-    {
-      role: 'user',
-      content: [
-        { type: 'text', text: buildReaderPrompt() },
-        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image}` } },
-      ],
-    },
-  ]
-
-  let text
-  try {
-    text = await callFireworks(key, model, messages, MODEL_TIMEOUT_MS)
-  } catch (err) {
-    if (err?.code === 'MODEL_TIMEOUT') {
-      sendError(res, 504, 'MODEL_TIMEOUT', 'The map reader took too long to answer. Try again.')
-    } else {
-      sendError(res, 502, 'MODEL_ERROR', err?.message || 'The map reader failed.')
+    if (method !== 'POST') {
+      res.setHeader('Allow', 'GET, POST')
+      sendError(res, 405, 'METHOD_NOT_ALLOWED')
+      return
     }
-    return
-  }
 
-  let data = extractJson(text)
-  if (!data) {
-    // one repair attempt: send the bad output back and ask for valid JSON only
-    const remaining = Math.max(10000, 55000 - (Date.now() - started))
-    const repairTimeout = Math.min(MODEL_TIMEOUT_MS, remaining)
+    // ---- same-origin check (public endpoint, protects the credits) ---------
+    if (!originAllowed(req)) {
+      sendError(res, 403, 'FORBIDDEN')
+      return
+    }
+
+    // ---- server switch + end date + key presence ---------------------------
+    const status = readerStatus(now(), { liveAI, liveUntil, env })
+    if (!status.available && status.reason === 'DISABLED') {
+      sendError(res, 503, 'DISABLED')
+      return
+    }
+    if (!status.available && status.reason === 'ENDED') {
+      sendError(res, 503, 'ENDED')
+      return
+    }
+
+    // ---- light per-IP limit (best effort) ----------------------------------
+    if (!takeRateSlot(clientIp(req))) {
+      sendError(res, 429, 'BUSY')
+      return
+    }
+
+    // ---- body + image ------------------------------------------------------
+    let raw
     try {
-      const repaired = await callFireworks(
+      raw = await readRawBody(req)
+    } catch (err) {
+      if (err?.code === 'TOO_LARGE') {
+        sendError(res, 413, 'TOO_LARGE')
+        return
+      }
+      sendError(res, 400, 'BAD_REQUEST')
+      return
+    }
+    if (raw.length > MAX_BODY_BYTES) {
+      sendError(res, 413, 'TOO_LARGE')
+      return
+    }
+    let body
+    try {
+      body = typeof raw === 'string' && raw.trim() ? JSON.parse(raw) : null
+    } catch {
+      body = null
+    }
+    if (!body || typeof body !== 'object') {
+      sendError(res, 400, 'BAD_REQUEST')
+      return
+    }
+    const image =
+      typeof body.image === 'string'
+        ? body.image.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim()
+        : ''
+    if (!image) {
+      sendError(res, 400, 'BAD_REQUEST')
+      return
+    }
+    // Optional width / height from the browser: when present they must be
+    // sensible positive numbers; the ratio becomes the grid's imageAspect.
+    let imageAspect
+    if (body.width !== undefined || body.height !== undefined) {
+      const width = parseDimension(body.width)
+      const height = parseDimension(body.height)
+      if (width === null || height === null) {
+        sendError(res, 400, 'BAD_REQUEST')
+        return
+      }
+      imageAspect = width / height
+    }
+    const buildOpts = imageAspect > 0 ? { imageAspect } : {}
+
+    // ---- mock mode: no key, no network --------------------------------------
+    if (isTruthyFlag(env.MAP_READER_MOCK)) {
+      const { map, issues } = photoToMap(MOCK_MODEL_OUTPUT, buildOpts)
+      send(res, 200, { ok: true, mock: true, model: 'mock', data: MOCK_MODEL_OUTPUT, map, issues })
+      return
+    }
+
+    // ---- real mode: Fireworks vision model ----------------------------------
+    const key = (env.FIREWORKS_API_KEY || '').trim()
+    if (!key) {
+      sendError(res, 500, 'NO_KEY')
+      return
+    }
+    const model = (env.MAP_MODEL || '').trim() || DEFAULT_MODEL
+    const started = now()
+    const deadline = started + budgetMs
+    const remaining = () => deadline - now()
+
+    const messages = [
+      { role: 'system', content: READER_SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: buildReaderPrompt() },
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image}` } },
+        ],
+      },
+    ]
+
+    let text
+    try {
+      text = await callFireworks({
+        fetchImpl,
         key,
         model,
-        [
-          { role: 'system', content: REPAIR_SYSTEM_PROMPT },
-          { role: 'user', content: buildRepairPrompt(text) },
-        ],
-        repairTimeout,
-      )
-      data = extractJson(repaired)
+        messages,
+        timeoutMs: Math.min(budgetMs, remaining()),
+      })
     } catch (err) {
-      if (err?.code === 'MODEL_TIMEOUT') {
-        sendError(res, 504, 'MODEL_TIMEOUT', 'The map reader took too long to answer. Try again.')
-      } else {
-        sendError(res, 502, 'MODEL_ERROR', err?.message || 'The map reader failed.')
-      }
+      const code = err?.code || 'MODEL_ERROR'
+      console.warn('[read-map]', code, err?.status || 0)
+      sendError(res, ERROR_HTTP[code] || 502, code)
       return
     }
-    if (!data) {
-      sendError(
-        res,
-        422,
-        'BAD_JSON',
-        'The model did not return valid JSON, even after one repair attempt. Try a clearer photo.',
-      )
-      return
-    }
-  }
 
-  try {
-    const { map, issues } = photoToMap(data)
-    send(res, 200, { ok: true, model, data, map, issues })
-  } catch {
-    sendError(res, 500, 'BUILD_ERROR', 'The reading could not be turned into a map.')
+    let data = extractJson(text)
+    if (!data) {
+      // one repair attempt, inside the same total 40 s budget
+      const left = remaining()
+      if (left <= 0) {
+        console.warn('[read-map]', 'MODEL_TIMEOUT', 0)
+        sendError(res, 504, 'MODEL_TIMEOUT')
+        return
+      }
+      try {
+        const repaired = await callFireworks({
+          fetchImpl,
+          key,
+          model,
+          messages: [
+            { role: 'system', content: REPAIR_SYSTEM_PROMPT },
+            { role: 'user', content: buildRepairPrompt(text) },
+          ],
+          timeoutMs: Math.min(budgetMs, left),
+        })
+        data = extractJson(repaired)
+      } catch (err) {
+        const code = err?.code || 'MODEL_ERROR'
+        console.warn('[read-map]', code, err?.status || 0)
+        sendError(res, ERROR_HTTP[code] || 502, code)
+        return
+      }
+      if (!data) {
+        sendError(res, 422, 'BAD_JSON')
+        return
+      }
+    }
+
+    try {
+      const { map, issues } = photoToMap(data, buildOpts)
+      send(res, 200, { ok: true, model, data, map, issues })
+    } catch {
+      sendError(res, 500, 'BUILD_ERROR')
+    }
   }
 }
+
+export default createReadMapHandler()
