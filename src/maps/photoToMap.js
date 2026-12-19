@@ -80,15 +80,23 @@ export function chooseGrid(aspect) {
   return { width, height }
 }
 
+/** Normalise a printed exit id ("A", "1", "Exit B") to a short uppercase token. */
+function normExitId(raw) {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/^EXIT[\s._-]*/, '')
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 3)
+}
+
 function makeExitIds(rawExits) {
   const used = new Set()
   const ids = []
   for (const exit of rawExits) {
-    let id = String(exit?.id ?? '')
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
-      .slice(0, 3)
+    // Prefer the letter/number printed on the plan when the model gave one.
+    const printed = normExitId(exit?.printedId)
+    let id = printed || normExitId(exit?.id)
     if (!id || used.has(id)) {
       id = ''
       for (const ch of LETTERS) {
@@ -106,9 +114,79 @@ function makeExitIds(rawExits) {
 }
 
 /**
+ * Letter exits A, B, C … by walking distance from the seat over floor and door
+ * cells ('.' and 'D'), nearest first. Unreachable exits go last, in their
+ * original order. Pure: no DOM, no state.
+ *
+ * @param {Array<{x:number,y:number}>} exits exit cells (aligned with the result)
+ * @param {string[]|string[][]} cells row-major grid (rows of strings or char arrays)
+ * @param {{x:number,y:number}} seat the "you are here" cell
+ * @returns {string[]} ids aligned with `exits`
+ */
+export function letterExitsByDistance(exits, cells, seat) {
+  const list = Array.isArray(exits) ? exits : []
+  const H = Array.isArray(cells) ? cells.length : 0
+  const W = H ? cells[0].length : 0
+  const at = (x, y) => (typeof cells[y] === 'string' ? cells[y][x] : cells[y][x])
+  const dist = new Int32Array(W * H).fill(-1)
+  const queue = []
+  if (
+    seat &&
+    Number.isInteger(seat.x) &&
+    Number.isInteger(seat.y) &&
+    seat.x >= 0 &&
+    seat.y >= 0 &&
+    seat.x < W &&
+    seat.y < H
+  ) {
+    const k = seat.y * W + seat.x
+    dist[k] = 0
+    queue.push(k)
+  }
+  for (let head = 0; head < queue.length; head++) {
+    const k = queue[head]
+    const x = k % W
+    const y = (k - x) / W
+    for (const [dx, dy] of DIRS4) {
+      const nx = x + dx
+      const ny = y + dy
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue
+      const nk = ny * W + nx
+      if (dist[nk] !== -1) continue
+      const ch = at(nx, ny)
+      if (ch !== '.' && ch !== 'D') continue
+      dist[nk] = dist[k] + 1
+      queue.push(nk)
+    }
+  }
+  const walkTo = (e) => {
+    let best = Infinity
+    for (const [dx, dy] of DIRS4) {
+      const nx = e.x + dx
+      const ny = e.y + dy
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue
+      const d = dist[ny * W + nx]
+      if (d >= 0 && d + 1 < best) best = d + 1
+    }
+    return best
+  }
+  const order = list.map((e, i) => ({ i, d: walkTo(e) }))
+  order.sort((a, b) => (a.d !== b.d ? a.d - b.d : a.i - b.i))
+  const ids = new Array(list.length)
+  order.forEach((entry, rank) => {
+    ids[entry.i] = LETTERS[rank] ?? `X${rank + 1}`
+  })
+  return ids
+}
+
+/**
  * Build a playable map from the model's description.
  * @param {object} modelOutput parsed JSON from the vision model
- * @param {{ aspect?: number }} [opts] optional width/height override for the grid
+ * @param {{ aspect?: number, imageAspect?: number }} [opts]
+ *   aspect: explicit grid width/height override.
+ *   imageAspect: pixel width / pixel height of the source photo — the model's
+ *   0..1000 coordinates are stretched over the whole image, so the plan's real
+ *   aspect is (plan bbox width / height in 0..1000) × imageAspect.
  * @returns {{ map: object, issues: Array<{level:'error'|'warning', message:string}> }}
  */
 export function photoToMap(modelOutput, opts = {}) {
@@ -144,7 +222,12 @@ export function photoToMap(modelOutput, opts = {}) {
   }
   const bw = bx1 - bx0
   const bh = by1 - by0
-  const aspect = opts.aspect > 0 ? opts.aspect : bw / bh
+  const aspect =
+    opts.aspect > 0
+      ? opts.aspect
+      : opts.imageAspect > 0
+        ? (bw / bh) * opts.imageAspect
+        : bw / bh
   const { width: W, height: H } = chooseGrid(aspect)
   const innerW = W - 2
   const innerH = H - 2
@@ -381,7 +464,12 @@ export function photoToMap(modelOutput, opts = {}) {
   if (rawExits.length !== (Array.isArray(out.exits) ? out.exits.length : 0)) {
     warn('Ignored an exit with missing or invalid coordinates.')
   }
-  const exitIds = makeExitIds(rawExits)
+  // Printed IDs win when the model found at least one. Otherwise the exits are
+  // lettered A, B, C … by walking distance from the seat once the seat is known.
+  const anyPrintedId = rawExits.some((e) => normExitId(e?.printedId))
+  const exitIds = anyPrintedId
+    ? makeExitIds(rawExits)
+    : rawExits.map((_, i) => LETTERS[i] ?? `X${i + 1}`)
   const exits = []
   const exitCells = new Set()
   const isFloorish = (x, y) => {
@@ -507,6 +595,13 @@ export function photoToMap(modelOutput, opts = {}) {
     const fy = (r.y0 + r.y1 + 1) / 2
     youAreHere = nearestSeat(fx, fy) ?? nearestSeat(fx, fy, true)
     warn('No "you are here" marker was found; the seat was placed at the centre of the largest room.')
+  }
+
+  // ---- 8b. exit letters without printed IDs: nearest walk from the seat ---
+  if (!anyPrintedId && exits.length > 0) {
+    const ids = letterExitsByDistance(exits, chars, youAreHere)
+    for (let i = 0; i < exits.length; i++) exits[i].id = ids[i]
+    exits.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   }
 
   // ---- 9. assembly point: just outside the first exit ----------------------

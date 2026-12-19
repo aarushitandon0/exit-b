@@ -6,7 +6,7 @@ export const READER_SCHEMA = `Return ONE strict JSON object with EXACTLY this sh
 {
   "floorAreas": [ { "x": 0, "y": 0, "w": 0, "h": 0, "label": "" } ],
   "doors": [ { "x": 0, "y": 0 } ],
-  "exits": [ { "id": "A", "x": 0, "y": 0, "label": "" } ],
+  "exits": [ { "id": "A", "printedId": "", "x": 0, "y": 0, "label": "" } ],
   "lifts": [ { "x": 0, "y": 0 } ],
   "stairs": [ { "x": 0, "y": 0 } ],
   "youAreHere": { "x": 0, "y": 0 },
@@ -22,7 +22,7 @@ x grows to the right, y grows downward.
 What each field means:
 - floorAreas: every room AND every corridor as an axis-aligned rectangle (x, y = top-left corner, w, h = width and height). label is the room name as printed on the map (any language is fine, copy it as written). Cover the walkable interior only — do NOT include walls, stairs symbols or the outside. Give one rectangle per distinct room or corridor. If the plan is photographed at an angle, give the axis-aligned rectangle that best covers each room's floor area in image coordinates.
 - doors: one point (x, y) at the centre of each door opening or doorway symbol.
-- exits: one entry per emergency exit / final exit. id is a short label such as "A", "B", "1" (pick a different id per exit); x, y is the point where the exit meets the edge of the floor plan; label is the text printed beside it.
+- exits: one entry per emergency exit / final exit. id is a short label such as "A", "B", "1" (pick a different id per exit); printedId is the letter or number printed on the plan beside that exit (copy it exactly, e.g. "A" or "1"), or "" when no letter or number is printed beside it; x, y is the point where the exit meets the edge of the floor plan; label is the text printed beside it.
 - lifts: one point (x, y) at each lift / elevator symbol.
 - stairs: one point (x, y) at each stairwell symbol.
 - youAreHere: point (x, y) at the "you are here" / current-location marker if one is drawn, otherwise null.
