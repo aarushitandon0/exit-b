@@ -129,6 +129,42 @@ function imageSize(bytes) {
   return null
 }
 
+const WALK = new Set(['.', 'D', 'E', 'L', 'S'])
+const DIRS4 = [
+  [0, -1],
+  [0, 1],
+  [-1, 0],
+  [1, 0],
+]
+
+/** BFS walking distance (cells) from the seat to each exit cell, over walkable cells. */
+function exitWalkDistances(map) {
+  const W = map.width
+  const H = map.height
+  const dist = new Int32Array(W * H).fill(-1)
+  const s = map.youAreHere
+  const start = s.y * W + s.x
+  if (WALK.has(map.cells[s.y]?.[s.x])) {
+    dist[start] = 0
+    const queue = [start]
+    for (let head = 0; head < queue.length; head++) {
+      const k = queue[head]
+      const x = k % W
+      const y = (k - x) / W
+      for (const [dx, dy] of DIRS4) {
+        const nx = x + dx
+        const ny = y + dy
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue
+        const nk = ny * W + nx
+        if (dist[nk] !== -1 || !WALK.has(map.cells[ny][nx])) continue
+        dist[nk] = dist[k] + 1
+        queue.push(nk)
+      }
+    }
+  }
+  return map.exits.map((e) => ({ id: e.id, d: dist[e.y * W + e.x] }))
+}
+
 function describe(parsed, size) {
   const list = (v) => (Array.isArray(v) ? v.length : 0)
   const here = parsed?.youAreHere
@@ -141,6 +177,9 @@ function describe(parsed, size) {
     .join(' ')
   const seatNorm = hasHere ? `(${Math.round(here.x)},${Math.round(here.y)})` : '-'
   let built = ''
+  let grid = ''
+  let walk = ''
+  let issueLines = []
   if (parsed && size) {
     try {
       const { map, issues } = photoToMap(parsed, { imageAspect: size.width / size.height })
@@ -148,6 +187,10 @@ function describe(parsed, size) {
       const warns = issues.length - errs
       const exits = map.exits.map((e) => `${e.id}@(${e.x},${e.y})`).join(' ')
       built = `grid=${map.width}x${map.height} exits=[${exits}] seat=(${map.youAreHere.x},${map.youAreHere.y}) errors=${errs} warnings=${warns}`
+      const dists = exitWalkDistances(map)
+      walk = dists.map((e) => `${e.id}=${e.d < 0 ? 'UNREACHABLE' : `${e.d} cells`}`).join(' · ')
+      grid = map.cells.map((row, i) => `${String(i).padStart(2, '0')} ${row}`).join('\n')
+      issueLines = issues.map((i) => `${i.level.toUpperCase()}: ${i.message}`)
     } catch {
       built = 'grid=BUILD_FAILED'
     }
@@ -160,6 +203,9 @@ function describe(parsed, size) {
     exitsNorm,
     seatNorm,
     built,
+    walk,
+    grid,
+    issueLines,
   }
 }
 
@@ -233,10 +279,14 @@ async function main() {
     if (notes.length) parts.push(notes.join('; '))
     console.log(parts.join(' · '))
     if (result.parsed) {
+      if (process.env.TRY_READER_RAW) console.log(`  raw: ${JSON.stringify(result.parsed)}`)
       console.log(`  reading: exits ${d.exitsNorm || '-'} · seat ${d.seatNorm}`)
       if (d.built) console.log(`  built: ${d.built}`)
+      if (d.walk) console.log(`  walk from seat: ${d.walk}`)
       const areas = (result.parsed.floorAreas || []).map((a) => a?.label || '?').join(', ')
       if (areas) console.log(`  areas: ${areas}`)
+      for (const line of d.issueLines) console.log(`  ${line}`)
+      if (d.grid) console.log(`  grid:\n${d.grid}`)
     }
   }
 }

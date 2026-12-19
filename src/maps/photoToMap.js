@@ -3,7 +3,7 @@
 // No DOM, no network, no randomness — safe to import in Node tests and on the server.
 //
 // Model output shape (see src/maps/readerPrompt.js):
-//   { floorAreas:[{x,y,w,h,label}], doors:[{x,y}], exits:[{id,x,y,label}],
+//   { floorAreas:[{x,y,w,h,label,roomId}], doors:[{x,y}], exits:[{id,x,y,label}],
 //     lifts:[{x,y}], stairs:[{x,y}], youAreHere:{x,y}|null,
 //     assemblyPoint:{label}|null, confidence, warnings }
 //
@@ -55,7 +55,20 @@ function normRect(a) {
   const x1 = clamp(x + w, 0, 1000)
   const y1 = clamp(y + h, 0, 1000)
   if (x1 - x0 <= 0 || y1 - y0 <= 0) return null
-  return { x0, y0, x1, y1, label: typeof a.label === 'string' ? a.label.trim() : '' }
+  const roomId =
+    typeof a.roomId === 'string'
+      ? a.roomId.trim()
+      : typeof a.roomId === 'number' && Number.isFinite(a.roomId)
+        ? String(a.roomId)
+        : ''
+  return {
+    x0,
+    y0,
+    x1,
+    y1,
+    label: typeof a.label === 'string' ? a.label.trim() : '',
+    roomId,
+  }
 }
 
 function normPoint(p) {
@@ -205,7 +218,7 @@ export function photoToMap(modelOutput, opts = {}) {
   }
   if (areas.length === 0) {
     fail('No floor areas were found on the map.')
-    areas = [{ x0: 0, y0: 0, x1: 1000, y1: 1000, label: 'Floor' }]
+    areas = [{ x0: 0, y0: 0, x1: 1000, y1: 1000, label: 'Floor', roomId: '' }]
   }
 
   // Plan bounding box: the grid covers the plan itself (not the whole photo),
@@ -254,14 +267,53 @@ export function photoToMap(modelOutput, opts = {}) {
       y0: cy0,
       y1: Math.max(cy0, cy1),
       label: a.label,
+      roomId: a.roomId,
       corridor: CORRIDOR_RE.test(a.label),
       areaNorm: (a.x1 - a.x0) * (a.y1 - a.y0),
     }
   })
+
+  // ---- 2b. group touching pieces of one space ------------------------------
+  // An L- or U-shaped space has to be described as several rectangles. Pieces
+  // of one corridor (both labelled as a corridor) or pieces sharing a non-empty
+  // roomId belong to one space: no wall is built between them.
+  const groupOf = rects.map((_, i) => i)
+  const findGroup = (i) => {
+    let r = i
+    while (groupOf[r] !== r) r = groupOf[r]
+    while (groupOf[i] !== r) {
+      const next = groupOf[i]
+      groupOf[i] = r
+      i = next
+    }
+    return r
+  }
+  const unionGroup = (a, b) => {
+    const ra = findGroup(a)
+    const rb = findGroup(b)
+    if (ra !== rb) groupOf[rb] = ra
+  }
+  const rectsTouch = (a, b) =>
+    a.x0 <= b.x1 + 1 && b.x0 <= a.x1 + 1 && a.y0 <= b.y1 + 1 && b.y0 <= a.y1 + 1
+  const groupTouching = () => {
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        if (!rectsTouch(rects[i], rects[j])) continue
+        const bothCorridors = rects[i].corridor && rects[j].corridor
+        const sharedRoomId =
+          rects[i].roomId !== '' && rects[i].roomId === rects[j].roomId
+        if (bothCorridors || sharedRoomId) unionGroup(i, j)
+      }
+    }
+  }
+  groupTouching()
+
   // Overlap is measured on the model's rectangles (touching edges are normal).
+  // Pieces of the same space are expected to overlap a little at their corners.
   let overlapped = false
   for (let i = 0; i < areas.length && !overlapped; i++) {
     for (let j = i + 1; j < areas.length; j++) {
+      if (findGroup(i) === findGroup(j)) continue
       const ix = Math.min(areas[i].x1, areas[j].x1) - Math.max(areas[i].x0, areas[j].x0)
       const iy = Math.min(areas[i].y1, areas[j].y1) - Math.max(areas[i].y0, areas[j].y0)
       if (ix > 2 && iy > 2) {
@@ -349,6 +401,8 @@ export function photoToMap(modelOutput, opts = {}) {
       )
     }
   }
+  // widening may have closed a small gap between pieces of the same space
+  groupTouching()
 
   // ---- 4. chars: floor / wall, then a 1-cell wall between different areas --
   const chars = Array.from({ length: H }, () => new Array(W).fill('#'))
@@ -368,6 +422,8 @@ export function photoToMap(modelOutput, opts = {}) {
     const a = owner[y * W + x]
     const b = owner[ny * W + nx]
     if (a < 0 || b < 0 || a === b) return
+    // pieces of one space (same group) are never walled off from each other
+    if (findGroup(a) === findGroup(b)) return
     // keep corridors whole; otherwise the larger area gives up the boundary cell
     let convertA
     if (rects[a].corridor !== rects[b].corridor) convertA = !rects[a].corridor
@@ -413,8 +469,21 @@ export function photoToMap(modelOutput, opts = {}) {
     }
     const fx = toCellFx(p.x)
     const fy = toCellFy(p.y)
+    // Spaces whose model rectangle touches this door point: a door symbol on a
+    // wall belongs to the two spaces on either side of that wall, so wall cells
+    // between those spaces win over other nearby walls (e.g. a corner next door).
+    const touchedGroups = new Set()
+    for (let i = 0; i < areas.length; i++) {
+      const a = areas[i]
+      const tol = 8
+      if (p.x >= a.x0 - tol && p.x <= a.x1 + tol && p.y >= a.y0 - tol && p.y <= a.y1 + tol) {
+        touchedGroups.add(findGroup(i))
+      }
+    }
     let best = null
     let bestD = Infinity
+    let preferred = null
+    let preferredD = Infinity
     let fallback = null
     let fallbackD = Infinity
     for (let y = 1; y < H - 1; y++) {
@@ -425,7 +494,7 @@ export function photoToMap(modelOutput, opts = {}) {
         for (const [dx, dy] of DIRS4) {
           const o = owner[(y + dy) * W + (x + dx)]
           if (o >= 0) {
-            owners.add(o)
+            owners.add(findGroup(o))
             floorNeighbors++
           } else if (chars[y + dy][x + dx] === 'D') {
             floorNeighbors++
@@ -438,12 +507,19 @@ export function photoToMap(modelOutput, opts = {}) {
             bestD = d
             best = { x, y }
           }
+          if (touchedGroups.size > 0 && [...owners].every((o) => touchedGroups.has(o))) {
+            if (d < preferredD) {
+              preferredD = d
+              preferred = { x, y }
+            }
+          }
         } else if (d < fallbackD) {
           fallbackD = d
           fallback = { x, y }
         }
       }
     }
+    if (preferred) best = preferred
     if (!best) {
       if (fallback && fallbackD <= 9) {
         // door symbol sat against a single room wall: accept a nearby wall cell
@@ -594,7 +670,67 @@ export function photoToMap(modelOutput, opts = {}) {
     const fx = (r.x0 + r.x1 + 1) / 2
     const fy = (r.y0 + r.y1 + 1) / 2
     youAreHere = nearestSeat(fx, fy) ?? nearestSeat(fx, fy, true)
-    warn('No "you are here" marker was found; the seat was placed at the centre of the largest room.')
+    // The largest room's centre might be cut off (e.g. a doorway was not read).
+    // If it cannot reach two exits but another floor cell can, seat the player there.
+    let seatMoved = false
+    if (youAreHere && exits.length >= 2) {
+      const reachCount = new Int16Array(W * H)
+      for (const e of exits) {
+        const seen = new Uint8Array(W * H)
+        const queue = [e.y * W + e.x]
+        seen[queue[0]] = 1
+        for (let head = 0; head < queue.length; head++) {
+          const k = queue[head]
+          const x = k % W
+          const y = (k - x) / W
+          for (const [dx, dy] of DIRS4) {
+            const nx = x + dx
+            const ny = y + dy
+            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue
+            const nk = ny * W + nx
+            if (seen[nk] || !WALKABLE.has(chars[ny][nx])) continue
+            seen[nk] = 1
+            queue.push(nk)
+          }
+        }
+        for (let k = 0; k < W * H; k++) if (seen[k]) reachCount[k]++
+      }
+      const baseK = youAreHere.y * W + youAreHere.x
+      if (reachCount[baseK] < 2) {
+        const largestGroup = findGroup(largest)
+        let inRoom = null
+        let inRoomD = Infinity
+        let anywhere = null
+        let anywhereD = Infinity
+        for (let y = 1; y < H - 1; y++) {
+          for (let x = 1; x < W - 1; x++) {
+            if (!isSeatCell(x, y)) continue
+            const k = y * W + x
+            if (reachCount[k] < 2) continue
+            const d = cellDist2(fx, fy, x, y)
+            if (d < anywhereD) {
+              anywhereD = d
+              anywhere = { x, y }
+            }
+            const o = owner[k]
+            if (o >= 0 && findGroup(o) === largestGroup && d < inRoomD) {
+              inRoomD = d
+              inRoom = { x, y }
+            }
+          }
+        }
+        const pick = inRoom ?? anywhere
+        if (pick) {
+          youAreHere = pick
+          seatMoved = true
+        }
+      }
+    }
+    warn(
+      seatMoved
+        ? 'No "you are here" marker was found; the centre of the largest room could not reach two exits, so the seat was moved to a cell that can.'
+        : 'No "you are here" marker was found; the seat was placed at the centre of the largest room.',
+    )
   }
 
   // ---- 8b. exit letters without printed IDs: nearest walk from the seat ---

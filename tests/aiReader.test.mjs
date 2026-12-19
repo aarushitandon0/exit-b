@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { photoToMap, letterExitsByDistance } from '../src/maps/photoToMap.js'
 import { sanitizeServedModel, servedModelLabel } from '../src/maps/servedModel.js'
 import { MAPREAD, TRACE, ABOUT } from '../src/game/constants.js'
-import { createReadMapHandler, readerStatus, DEFAULT_MODEL } from '../api/read-map.js'
+import { createReadMapHandler, readerStatus, DEFAULT_MODEL, MAX_TOKENS_FLOOR } from '../api/read-map.js'
 
 // A "perfect" reading of test-photos/Exit-B-demo-plan.png: 3 rooms on top,
 // corridor, 3 rooms below, 6 doors, 2 exits (top wall left, bottom wall
@@ -255,9 +255,46 @@ test('end date: one second before liveUntil a read works and passes the photo as
   assert.equal(fetchImpl.calls.length, 1)
   const sent = JSON.parse(fetchImpl.calls[0].init.body)
   assert.equal(sent.model, 'auto')
-  assert.equal(sent.max_tokens, MAPREAD.model.maxTokens)
+  assert.equal(sent.max_tokens, Math.max(MAPREAD.model.maxTokens, MAX_TOKENS_FLOOR))
   assert.equal(res.json.servedModel, 'accounts/fireworks/models/served-model')
   assert.ok(!res.body.includes(SECRET_KEY))
+})
+
+test('token cap: a reply cut off by the cap before any JSON is retried once with a bigger cap', async () => {
+  const fetchImpl = fakeFetch((url, init, n) =>
+    n === 1
+      ? {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            model: 'accounts/fireworks/models/reasoning-model',
+            choices: [{ message: { content: '', reasoning_content: 'still thinking...' }, finish_reason: 'length' }],
+          }),
+        }
+      : okModel(JSON.stringify(DEMO_READING), 'accounts/fireworks/models/reasoning-model'),
+  )
+  const handler = liveHandler(fetchImpl, { now: () => UNTIL - 1000 })
+  const res = await call(handler, makeReq({ body: { image: 'aGVsbG8=', width: 1800, height: 1200 } }))
+  assert.equal(res.status, 200)
+  assert.equal(res.json.ok, true)
+  assert.equal(fetchImpl.calls.length, 2)
+  const first = JSON.parse(fetchImpl.calls[0].init.body)
+  const second = JSON.parse(fetchImpl.calls[1].init.body)
+  assert.equal(first.max_tokens, Math.max(MAPREAD.model.maxTokens, MAX_TOKENS_FLOOR))
+  assert.equal(second.max_tokens, first.max_tokens * 2)
+  assert.equal(res.json.servedModel, 'accounts/fireworks/models/reasoning-model')
+  assert.ok(!res.body.includes(SECRET_KEY))
+})
+
+test('token cap: an empty reply that was NOT cut off is a model error (no retry)', async () => {
+  const fetchImpl = fakeFetch(() =>
+    okModel('', 'accounts/fireworks/models/served-model'),
+  )
+  const handler = liveHandler(fetchImpl, { now: () => UNTIL - 1000 })
+  const res = await call(handler, makeReq({ body: { image: 'aGVsbG8=' } }))
+  assert.equal(res.status, 502)
+  assert.equal(res.json.error.code, 'MODEL_ERROR')
+  assert.equal(fetchImpl.calls.length, 1)
 })
 
 test('default model is Nexus Auto (auto); MAP_MODEL still overrides it', async () => {

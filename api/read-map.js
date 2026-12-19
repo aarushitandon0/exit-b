@@ -38,6 +38,12 @@ const FIREWORKS_URL = 'https://api.fireworks.ai/inference/v1/chat/completions'
 // it. MAP_MODEL still overrides this.
 export const DEFAULT_MODEL = MAPREAD.model.defaultModel
 const MAX_BODY_BYTES = MAPREAD.image.maxBodyBytes
+// Reasoning models behind Nexus Auto spend part of the output budget thinking
+// before they write the JSON, so a small cap can cut the reply off before any
+// JSON arrives. Start from the configured cap, but never below this floor, and
+// allow one retry with double the cap if the reply is still cut off.
+export const MAX_TOKENS_FLOOR = 16384
+const MAX_TOKENS_CAP = 32768
 
 // HTTP statuses returned to the browser for our own error codes.
 const ERROR_HTTP = {
@@ -209,7 +215,7 @@ class ReaderError extends Error {
   }
 }
 
-async function callFireworks({ fetchImpl, key, model, messages, timeoutMs }) {
+async function callFireworks({ fetchImpl, key, model, messages, timeoutMs, maxTokens }) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
   try {
@@ -224,7 +230,7 @@ async function callFireworks({ fetchImpl, key, model, messages, timeoutMs }) {
         body: JSON.stringify({
           model,
           messages,
-          max_tokens: MAPREAD.model.maxTokens,
+          max_tokens: maxTokens ?? Math.max(MAPREAD.model.maxTokens, MAX_TOKENS_FLOOR),
           temperature: 0,
           response_format: { type: 'json_object' },
         }),
@@ -248,10 +254,20 @@ async function callFireworks({ fetchImpl, key, model, messages, timeoutMs }) {
       if (err?.name === 'AbortError') throw new ReaderError('MODEL_TIMEOUT')
       throw new ReaderError('MODEL_ERROR')
     }
-    const content = payload?.choices?.[0]?.message?.content
-    if (typeof content !== 'string' || !content.trim()) throw new ReaderError('MODEL_ERROR')
+    const choice = payload?.choices?.[0]
+    const content = choice?.message?.content
+    const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : ''
+    // An empty reply is only acceptable when the token cap cut it off (the
+    // caller retries with a larger cap); otherwise treat it as a model error.
+    if ((typeof content !== 'string' || !content.trim()) && finishReason !== 'length') {
+      throw new ReaderError('MODEL_ERROR')
+    }
     // Name of the model that actually served the request (sanitised; '' if absent/unsafe).
-    return { content, servedModel: sanitizeServedModel(payload?.model) }
+    return {
+      content: typeof content === 'string' ? content : '',
+      servedModel: sanitizeServedModel(payload?.model),
+      finishReason,
+    }
   } finally {
     clearTimeout(timer)
   }
@@ -409,6 +425,7 @@ export function createReadMapHandler(options = {}) {
 
     let text
     let servedModel = ''
+    let maxTokens = Math.max(MAPREAD.model.maxTokens, MAX_TOKENS_FLOOR)
     try {
       const first = await callFireworks({
         fetchImpl,
@@ -416,13 +433,37 @@ export function createReadMapHandler(options = {}) {
         model,
         messages,
         timeoutMs: Math.min(budgetMs, remaining()),
+        maxTokens,
       })
       text = first.content
       servedModel = first.servedModel
+      // Cut off by the token cap before any usable JSON: retry once with a
+      // bigger cap (still inside the same request budget).
+      if (first.finishReason === 'length' && !extractJson(text)) {
+        const bigger = Math.min(MAX_TOKENS_CAP, maxTokens * 2)
+        const left = remaining()
+        if (bigger > maxTokens && left > 0) {
+          const retry = await callFireworks({
+            fetchImpl,
+            key,
+            model,
+            messages,
+            timeoutMs: Math.min(budgetMs, left),
+            maxTokens: bigger,
+          })
+          text = retry.content
+          if (retry.servedModel) servedModel = retry.servedModel
+        }
+      }
     } catch (err) {
       const code = err?.code || 'MODEL_ERROR'
       console.warn('[read-map]', code, err?.status || 0)
       sendError(res, ERROR_HTTP[code] || 502, code)
+      return
+    }
+    if (typeof text !== 'string' || !text.trim()) {
+      console.warn('[read-map]', 'MODEL_ERROR', 0)
+      sendError(res, 502, 'MODEL_ERROR')
       return
     }
 
@@ -445,6 +486,7 @@ export function createReadMapHandler(options = {}) {
             { role: 'user', content: buildRepairPrompt(text) },
           ],
           timeoutMs: Math.min(budgetMs, left),
+          maxTokens,
         })
         data = extractJson(repaired.content)
         if (repaired.servedModel) servedModel = repaired.servedModel
