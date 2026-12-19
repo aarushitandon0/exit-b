@@ -4,11 +4,23 @@ Exit B is a static Vite site. `vercel.json` sets the framework (`vite`), build c
 (`npm run build`), output directory (`dist`), an SPA rewrite of non-file routes to
 `/index.html`, long-cache headers for hashed `/assets/*`, and `no-cache` for `index.html`.
 
-**No environment variables are needed.** Nothing in the deployed site calls the Fireworks
-API: the live reader is off (`MAPREAD.liveAI = false` in `src/game/constants.js`), photos
-are traced on the device, and the optional `api/read-map.js` function (deployed
-automatically by Vercel, unused by the app) answers `503 DISABLED` without a key and never
-logs or echoes one. Do not add `FIREWORKS_API_KEY` to the Vercel project.
+**No environment variables are needed for this build.** The AI map reader is built in but
+switched off (`MAPREAD.liveAI = false` in `src/game/constants.js`): photos are traced on the
+device, the optional `api/read-map.js` function (deployed automatically by Vercel) answers
+`503 DISABLED` to reads and `{ ok: true, available: false, reason: "DISABLED" }` to the
+status check, and it never logs or echoes the key.
+
+The reader's Fireworks access ends on **22 December 2026** (`MAPREAD.liveUntil`,
+`2026-12-23T00:00:00+05:30`). The server checks its own clock, so from that moment it
+answers `ENDED` and never calls Fireworks — no redeploy is needed.
+
+**Only if you turn the reader back on** (`MAPREAD.liveAI: true`, see
+`docs/reader-tuning.md`): add `FIREWORKS_API_KEY` in the Vercel dashboard under
+Project → Settings → Environment Variables for **Preview** and **Production** (never a
+`VITE_` name; it must stay server-side). Optionally add `MAP_MODEL` to override the default
+`accounts/fireworks/models/kimi-k3`; make sure `MAP_READER_DISABLED` is not set to `1`, and
+`MAP_READER_MOCK` is unset or `0`. Redeploy after changing variables. Without the key the
+endpoint answers `NO_KEY` (status) / `500 NO_KEY` (read) and the client shows no AI button.
 
 All commands below are for **Windows with Git Bash**, run from the project folder:
 
@@ -60,7 +72,9 @@ Prompt wording can differ slightly between CLI versions — accept the defaults 
       loads instead of a 404, no console errors, no failed requests.
 - [ ] Run one drill: pick a sample building → skip the briefing → escape to the assembly point.
 - [ ] Open DevTools → Console: 0 errors, 0 failed requests, and the Network tab shows no
-      request to `/api/read-map` or `api.fireworks.ai`.
+      request to `api.fireworks.ai`. With the reader switched off, the only optional call is
+      the availability check `GET /api/read-map` when the upload screen opens (it returns
+      `DISABLED` and shows no AI button or notice).
 - [ ] Check the link preview: in `index.html`, replace the canonical / `og:url` placeholders
       (`https://your-domain.example/`) with the live URL and change `og:image` /
       `twitter:image` to the absolute `https://<your-domain>/og-image.png`, then redeploy

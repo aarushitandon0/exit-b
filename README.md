@@ -8,7 +8,7 @@ Exit B turns the evacuation plan on your wall into a drill you can walk through.
  
 - **Fire:** stochastic cellular spread on the building's grid graph, throttled by doors.
 - **Smoke:** a descending hot-layer model with per-cell concentration, flow through openings, and a head-height exposure function that makes crouching measurable. It is rendered as a raymarched volume with Henyey-Greenstein in-scattering.
-- **Photo to map:** a homography (perspective correction from four points), integral-image adaptive thresholding and grid rasterisation, with graph-based validation that every exit is reachable from every seat.
+- **Photo to map:** a homography (perspective correction from four points), integral-image adaptive thresholding and grid rasterisation, with graph-based validation that every exit is reachable from every seat. An optional **READ WITH AI** step sends the straightened photo to a vision model on the Fireworks API and builds the grid from its JSON reading. It is built into the code but **switched off in this build**: the Fireworks access ran out on 22 December 2026, and the server stops answering by itself from that moment (no redeploy needed).
 - **Routing and scoring:** A* for coworker pathfinding and for the "best route" your run is scored against.
 - **Building analysis:** the floor as a graph — breadth-first safety distances from the exits, exit-removal analysis to find the exit the floor depends on most, dead ends, single-exit zones and the farthest point, drawn as a heat map.
 - **Exposure dose (ASET vs RSET):** a dose accumulated from head-height smoke exposure gives the time conditions stayed survivable (ASET), compared with the time you needed (RSET) to reach the assembly point.
@@ -105,9 +105,12 @@ The in-game **How to play** card (press `?` while paused) is the authoritative l
 ## 5. System overview
 
 ```
- photo of plan ──► straighten ──► trace rooms over photo ──► grid map (JSON)
-                                                              │
-                      ┌───────────────────────────────────────┤
+ photo of plan ──► straighten ──┬──► trace rooms over photo ──┐
+                                │                             ├──► grid map (JSON)
+                                └──► READ WITH AI (built,     │          │
+                                     switched off) ──► Fireworks vision model
+                                                                │
+                      ┌─────────────────────────────────────────┤
                       ▼                                       ▼
                validator + editor                      furnisher (rooms, props)
                       │                                       │
@@ -118,7 +121,7 @@ The in-game **How to play** card (press `?` while paused) is the authoritative l
                        HUD + minimap + sound ─► result ─► debrief (score, replay, ASET, building report)
 ```
 
-Everything runs in the browser. The only optional network call (a vision-model map reader) is **off by default**, so the shipped game needs no API key and no server. See [section 9](#9-limitations-and-threats-to-validity).
+Everything runs in the browser. The only optional network call (the **READ WITH AI** map reader, which calls a vision model on the Fireworks API through a serverless function) is **built in but switched off** in this build (`MAPREAD.liveAI = false`), so the shipped game needs no API key and no server. Its Fireworks access ends on **22 December 2026**; from then on the server answers `ENDED` by itself using its own clock (`MAPREAD.liveUntil`). See [section 9](#9-limitations-and-threats-to-validity).
 
 ### 5.1 Layered architecture
 
@@ -127,7 +130,7 @@ flowchart TB
   subgraph Client["Browser (no backend required)"]
     subgraph Shell["Application shell"]
       L["Landing page + live 3D attract scene"]
-      R["MapReader: straighten → trace → editor"]
+      R["MapReader: straighten → READ WITH AI / trace → editor"]
       G["Game screen (Game.jsx)"]
       AB["About page"]
     end
@@ -158,7 +161,7 @@ flowchart TB
       AUDIO["audio.js (synthesised Web Audio)"]
     end
   end
-  subgraph Optional["Optional server-side only (off by default)"]
+  subgraph Optional["Optional server-side only (built in, switched off)"]
     API["api/read-map.js → Fireworks vision model"]
   end
 
@@ -169,7 +172,8 @@ flowchart TB
   G --> Render
   G --> UI
   G --> AUDIO
-  R -. "MAPREAD.liveAI = true" .-> API
+  R -. "MAPREAD.liveAI = true, before liveUntil" .-> API
+  API --> MAP
 ```
 
 **Dependency rule:** arrows only point downward. `constants.js` has no imports; the pure modules import only each other and constants; `Game.jsx` is the single orchestrator that owns the runtime objects and wires sims → renderers → HUD; React components never import simulation state directly except through `hudStateRef` and the tiny external stores in `hudStore.js`. This is what makes the fire, smoke, door, round, NPC, route and scoring logic testable in plain Node without a browser or WebGL.
@@ -239,6 +243,8 @@ Tracing a photo has three steps:
 1. **Perspective correction.** The user drags four corner handles; a homography is solved from the four point correspondences (direct linear transform) and the image is inverse-mapped with bilinear sampling into a flat rectangle [Hartley and Zisserman, 2003].
 2. **Optional trace assist.** An adaptive threshold using an integral image [Bradley and Roth, 2007] separates dark linework from the background despite uneven lighting; colour finders in HSV propose exit symbols and the "you are here" marker; the mask is downsampled to the grid by majority vote and gaps are closed. Because real plans are illustrated and inconsistent, **this assist is optional and only reliable on clean, high-contrast plans**; on three real photographs tested during development it produced maps that needed heavy correction.
 3. **Hand tracing (the default).** The straightened photo is an underlay in the editor. The user drags rectangles for rooms and corridors (walls are generated automatically and shared walls stay single), clicks doors and exits, and places a seat. Live validation keeps PLAY disabled until the map is valid.
+
+An optional **READ WITH AI** step (built into the code, switched off in this build) sends the straightened photo to a vision model on the Fireworks API with a strict JSON schema (floor areas, doors, exits with their printed IDs, lifts, stairs, "you are here"), then builds the map with `photoToMap()`. The photo's pixel width and height are sent with it so the grid matches the photo's real shape, and exit letters come from the plan's printed IDs when present, otherwise nearest-walk order from the seat. Any failure keeps the player's photo and opens the editor with a notice and the AUTO-SUGGEST button. The model call is a Fireworks API call; Fireworks Nexus is the development environment Claude Code ran through, not the reader.
 
 ### 6.2 Fire
 
@@ -530,14 +536,14 @@ Sound is silent on the landing page, during pause and during the roll call; the 
 - **Never trust a traced map:** `validateMap` runs after every editor edit and on every generated map; PLAY is disabled while errors exist.
 - **Runtime-only generation:** furniture, belongings, NPCs, the helper, the refuge, the warden, the outdoor margin and the assembly point are all created from the map at runtime and never written into map JSON.
 - **Storage is optional:** all `localStorage` access is wrapped in try/catch (private mode still plays).
-- **Photos stay local:** the optional server-side vision reader is disabled by default (`MAPREAD.liveAI = false`); no API key ships in the client bundle.
+- **Photos stay local:** straightening, tracing and playing run on your device. The optional server-side vision reader (READ WITH AI) is built in but switched off (`MAPREAD.liveAI = false`) and stops itself at `MAPREAD.liveUntil`; no API key ships in the client bundle.
 - **Error paths:** WebGL missing → clear card instead of a crash; runtime errors → error boundary with reload / sample buttons; bad imported JSON → plain editor error message; slow/failed upload → retry / try another photo / sample building.
 
 ## 8. Verification and evaluation
 
 ### 8.1 Automated tests
 
-Run `npm test`. At the time of writing the suite had **154 passing node tests** covering the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, the helper / area of refuge / floor-warden roll call, building graph analysis (safety distances, exit removal, critical exit, dead ends, single-exit zones, farthest point, determinism, timing), the exposure dose and ASET/RSET margins, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
+Run `npm test`. At the time of writing the suite had **213 passing node tests** covering the AI reader's pure pieces and server handler (photo aspect, exit lettering, end date, status check, error mapping, no key or raw upstream text in responses — all with a fake fetch and no network), the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, the helper / area of refuge / floor-warden roll call, building graph analysis (safety distances, exit removal, critical exit, dead ends, single-exit zones, farthest point, determinism, timing), the exposure dose and ASET/RSET margins, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
 
 | Test file | Tests | Focus |
 |---|---:|---|
@@ -556,6 +562,7 @@ Run `npm test`. At the time of writing the suite had **154 passing node tests** 
 | `about.test.mjs` | 3 | About copy and sources |
 | `perf.test.mjs` | 3 | performance tunables |
 | `refuge.test.mjs` | 13 | helper placement + refuge choice on all 6 maps × seats, follow/wait/release, exposure multiplier, sheltering, roll call correctness, recorder events, checklist items, warden |
+| `aiReader.test.mjs` | 21 | demo plan reading with `imageAspect` 1.5 → 44×29, exit lettering by walk distance + printed IDs, `readerStatus` end date, `ENDED` with no fetch, GET status never calls Fireworks, 401/402/403 → `ACCESS_ENDED`, 429 → `BUSY`, timeout, invalid JSON + one repair, no key or raw Fireworks text in any response, origin check, rate limit, width/height validation, mock mode, disabled switches |
 
 ### 8.2 Browser checks
 
@@ -585,6 +592,8 @@ The building analysis / ASET / block-mode layer (mechanics 5) was verified in he
 | Late win debrief (seat 2, dose inflated in the recorded timeline) | RSET 0.8 s, ASET 0.3 s, margin −0.5 s, "Conditions became dangerous 0.5 s before you reached safety.", SPEED 0.0 / 20 |
 | Editor REPORT tab (pre-traced example 1) | Heat map 560×560, 5 findings, `ANALYSED IN 12.3 ms`; after drawing a room in TRACE the report updated (mean-walk growth 20% → 24%) |
 
+The AI reader flow (built in, switched off in this build) was checked in headless Chromium via CDP with `/api/read-map` responses intercepted (dev server, 36 checks, 0 console errors): READ WITH AI success → editor with the READ BY AI line, photo underlay, AUTO-SUGGEST and PLAY enabled (44×29 grid, POST carries the 1400×933 straightened image); CANCEL returns to the two choices and a late reply is ignored; TRACE ON MY DEVICE opens today's editor; failure (502) shows the "THE AI READER COULD NOT READ THIS PLAN RIGHT NOW" notice with role="status", a working AUTO-SUGGEST button and a close button; `ACCESS_ENDED` and status `ENDED` show the "AI MAP READING HAS ENDED" notice; status `DISABLED` skips the choice with no notice (today's flow, also checked against the real dev-server handler); a held status request does not block the upload screen and after 4 s the editor opens with the failure notice. The production build contains no `FIREWORKS_API_KEY` or model id. The real Fireworks reader could not be exercised: the available key authenticated but returned HTTP 403 for all four candidate models ("not included" in the account plan), so no AI reading was evaluated and the five final live reads were not run.
+
 ### 8.3 Measurements
 
 | Item | Result |
@@ -601,13 +610,13 @@ The building analysis / ASET / block-mode layer (mechanics 5) was verified in he
 
 ### 8.4 What was not verified
 
-Frame rate on real graphics hardware at the highest quality preset (development used software rendering), audio by ear, touch input, and browsers other than Chromium. These are tracked in section 9. For mechanics 4 part 2, the in-browser helper walk to the refuge was shortened by placing the helper one cell from the refuge (full follow-path behaviour is covered by the node tests), the in-browser runs froze fire and smoke for determinism, and the refuge sign/decal were checked for rendering without console errors rather than reviewed by eye. For mechanics 5, the negative-margin debrief was produced by inflating the recorded dose timeline in the browser test (a real negative margin needs a long exposure to smoke, which is slow under software rendering; the dose/ASET/RSET arithmetic is covered by the node tests), the real-GPU frame time was not measured (the analysis does not run in the frame loop), and touch input on the new tabs/preview was not exercised.
+Real Fireworks model reads (the available key returned 403 for all four candidate model IDs, so `liveAI` stayed false and the live reader ran only against mock/fake responses; the end-date cutoff is covered by node tests with an injected clock, not by changing the real clock), frame rate on real graphics hardware at the highest quality preset (development used software rendering), audio by ear, touch input, and browsers other than Chromium. These are tracked in section 9. For mechanics 4 part 2, the in-browser helper walk to the refuge was shortened by placing the helper one cell from the refuge (full follow-path behaviour is covered by the node tests), the in-browser runs froze fire and smoke for determinism, and the refuge sign/decal were checked for rendering without console errors rather than reviewed by eye. For mechanics 5, the negative-margin debrief was produced by inflating the recorded dose timeline in the browser test (a real negative margin needs a long exposure to smoke, which is slow under software rendering; the dose/ASET/RSET arithmetic is covered by the node tests), the real-GPU frame time was not measured (the analysis does not run in the frame loop), and touch input on the new tabs/preview was not exercised.
 
 ## 9. Limitations and threats to validity
 
 - **Not a validated fire model.** The fire, smoke and exposure models are teaching simplifications. Numbers such as spread rates, layer descent and the breath drain are tuned for play, not derived from engineering data. Do not use Exit B to assess a building's safety.
 - **The building analysis and ASET/RSET are teaching models too.** The graph analysis treats the floor as a 4-neighbour grid with unit-cost steps (no travel speeds, congestion or stair widths), dead ends are found by a simple degree heuristic, and the exposure dose is a single constant `k` times head-height smoke exposure — not an engineering calculation. No building-code distance limits or real-world numbers are used; distances are in cells only. The debrief, the editor REPORT tab and the sample picker preview all label this "Simplified teaching model, not a validated simulation."
-- **Tracing is manual by default.** Automatic extraction was evaluated on three real illustrated plans and was not reliable enough to ship as the main path. The optional live vision-model reader is kept in the repository behind a switch (`MAPREAD.liveAI`, off) and the project does not depend on any API key.
+- **Tracing is manual by default.** Automatic extraction was evaluated on three real illustrated plans and was not reliable enough to ship as the main path. The optional live vision-model reader (READ WITH AI) is built into the repository behind a switch (`MAPREAD.liveAI`, off in this build) and the project does not depend on any API key. Its Fireworks access ends on **22 December 2026**: `MAPREAD.liveUntil` is enforced by the server's own clock, and when it passes the endpoint answers `ENDED` without calling the model. AI readings were not evaluated against the model bake-off described in the build prompt because no key was available in this environment.
 - **Geometry is approximate.** Rooms are axis-aligned rectangles at the grid scale of the photo; diagonal walls are approximated. Furniture is invented: only walls, doors, exits and the seat come from the plan.
 - **One floor per map.** Stairs and lifts are present as cells but there are no multi-floor drills.
 - **Scripted NPCs.** Coworkers follow simple rules; there is no crowd-flow or panic model and no multiplayer.
@@ -617,7 +626,7 @@ Frame rate on real graphics hardware at the highest quality preset (development 
 
 - Exit B is an awareness tool. It does not replace official drills, local regulations or guidance from your fire authority. Always follow your building's real evacuation plan.
 - The game is deliberately non-graphic: no injuries are depicted, and characters collapse into a seated pose rather than being harmed.
-- **Photos never leave your browser.** Straightening, tracing and playing run on your device. The project stores only your sound, quality and "seen the instructions" preferences in local storage.
+- **Photos never leave your browser when you trace on your device.** Straightening, tracing and playing run on your device. The optional **READ WITH AI** reader — built into the code but switched off in this build — would send the straightened photo to a vision model hosted by Fireworks; tracing on your device does not. The project stores only your sound, quality and "seen the instructions" preferences in local storage.
 - No accounts, analytics or tracking.
 
 ## 11. Getting started
@@ -636,7 +645,7 @@ npm run preview    # serve the production build locally
 
 Open the printed local address, press **Play**, and choose a sample building or upload a photo of an evacuation plan.
 
-Optional (off by default): the live vision-model map reader reads `FIREWORKS_API_KEY` and `MAP_MODEL` from a server-side `.env` and is enabled with `MAPREAD.liveAI = true` in `src/game/constants.js`. See `docs/reader-tuning.md`.
+Optional (built in, switched off in this build): the vision-model map reader reads `FIREWORKS_API_KEY` and `MAP_MODEL` from a server-side `.env`, is enabled with `MAPREAD.liveAI = true` in `src/game/constants.js`, and can be disabled with `MAP_READER_DISABLED=1` or mocked with `MAP_READER_MOCK=1`. It stops by itself at `MAPREAD.liveUntil` (`2026-12-23T00:00:00+05:30`, the end of 22 December 2026 in India) using the server's own clock. `GET /api/read-map` reports availability without calling Fireworks. The default model is `accounts/fireworks/models/kimi-k3`; `scripts/try-reader.mjs` tests a photo against candidate models locally. The reader calls a vision model on the Fireworks API (Nexus is the development environment, not the reader). See `docs/reader-tuning.md`.
 
 ### Tuning
 
@@ -678,7 +687,9 @@ Quick answers for the helper / refuge / roll call feature:
 ```
 exit-b/
   api/
-    read-map.js         optional serverless vision map reader (off by default)
+    read-map.js         optional serverless vision map reader (built in, switched off; ends 22 Dec 2026)
+  scripts/
+    try-reader.mjs      local model check script (no dependencies, needs FIREWORKS_API_KEY)
   docs/                 reader tuning notes
   prompts/              the prompts used to build the project with Claude Code
   public/
@@ -696,7 +707,8 @@ exit-b/
       landing.css       landing tokens and layout
     maps/
       office1.json / school1.json / hostel1.json   hand-made sample buildings
-      photoToMap.js     pure reading → grid builder + validateMap
+      photoToMap.js     pure reading → grid builder + validateMap (+ imageAspect, exit lettering)
+      readerPrompt.js   prompt + JSON schema for the optional Fireworks vision reader
       homography.js     pure 4-point perspective warp
       traceAssist.js    pure adaptive threshold + blob finder
       editorOps.js      pure editor operations, history, validation
@@ -720,13 +732,13 @@ exit-b/
       Hud.jsx / minimap.js / compass.js / hudStore.js
       EndScreens.jsx / RollCall.jsx / Debrief.jsx / debriefDraw.js
       HowToPlay.jsx / ErrorBoundary.jsx
-  tests/                node --test suite (15 files, 154 tests)
+  tests/                node --test suite (16 files, 213 tests)
   CLAUDE.md             living "Current state" notes kept by Claude Code
 ```
 
 ## 13. How it was built with Nexus
 
-The whole project was built in VS Code with **Claude Code routed through Fireworks Nexus (Nexus Auto, open and closed weights)** on a Claude Pro login, over seven days. The method was deliberately simple and repeatable:
+The whole project was built in VS Code with **Claude Code routed through Fireworks Nexus (Nexus Auto, open and closed weights)** on a Claude Pro login, over seven days. Claude Code ran through Nexus to build the project; the optional map reader is separate — it calls a vision model on the Fireworks API, not Nexus. The method was deliberately simple and repeatable:
 
 1. A written build plan with one focus per day.
 2. **One task per prompt**, each saved as a file in `prompts/` and started with a single line ("read this prompt and do exactly that task, nothing else").
