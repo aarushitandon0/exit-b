@@ -1,6 +1,6 @@
 # Exit B
 
-**Trace your building's evacuation plan, then walk through a fire drill where your usual exit is already blocked.**
+**Fire drills are expensive and rare, so most people almost never practise getting out of the building they live, work or study in. Exit B turns your building's evacuation plan into a 60-second first-person fire drill that you can run in your browser as often as you like.**
 
 Exit B turns the evacuation plan on your wall into a drill you can walk through. Trace your building from a photo, and Exit B rebuilds it in first-person 3D, sets a fire beside the exit you would normally use, and fills the corridors with smoke that behaves like a real compartment fire: a hot layer banks down from the ceiling, rolls through doorways and thickens until standing up means breathing it. Crouch and you slip beneath it. Open a hot door and it floods your escape route. Every rule from official drill guidance is something you do under pressure, not something you read on a poster.
  
@@ -43,9 +43,9 @@ Real fire drills are expensive, rare and seldom taken seriously. They disrupt a 
 
 ## 2. Motivation and problem statement
 
-People rarely practise evacuating their own building, so in a real fire they follow habit to the usual exit even when it is blocked. Four gaps motivate the project.
+Real fire drills are expensive, disruptive and rare, so most people almost never practise getting out of the building they spend their days in, and when they do, it is a calm, planned walk with every exit open. Exit B makes that practice cheap, repeatable and personal. Four gaps motivate the project.
 
-1. **Drills are rare and costly.** A full-building drill happens perhaps once a year.
+1. **Drills are rare and costly.** A full-building drill takes everyone away from their work: one planned drill in a 14-floor university building in Sydney took 12 minutes to empty and 23 minutes to re-occupy, which the researchers estimated at 68.5 person-days of lost productivity [Pasquel Mohottige et al., 2020].
 2. **Drills are not taken seriously.** Everyone knows it is a drill, so people walk out chatting and learn little.
 3. **Drills avoid the hard case.** The usual exit is open in a drill, but in a real fire it may be the one that is blocked.
 4. **Rules are read, not practised.** Crouching under smoke, testing doors and avoiding lifts appear on posters but are rarely rehearsed under pressure.
@@ -542,12 +542,12 @@ Sound is silent on the landing page, during pause and during the roll call; the 
 
 ### 8.1 Automated tests
 
-Run `npm test`. At the time of writing the suite had **219 passing node tests** covering the AI reader's pure pieces and server handler (photo aspect, exit lettering, end date, status check, error mapping, no key or raw upstream text in responses, Nexus Auto default, `servedModel` sanitising, Nexus Auto copy — all with a fake fetch and no network), the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, the helper / area of refuge / floor-warden roll call, building graph analysis (safety distances, exit removal, critical exit, dead ends, single-exit zones, farthest point, determinism, timing), the exposure dose and ASET/RSET margins, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
+Run `npm test`. At the time of writing the suite had **225 passing node tests** in 21 files (commit 00fab80) covering the AI reader's pure pieces and server handler (photo aspect, exit lettering, end date, status check, error mapping, no key or raw upstream text in responses, Nexus Auto default, `servedModel` sanitising, Nexus Auto copy — all with a fake fetch and no network), the simulation (fire never on walls; smoke never on walls, furniture does not block it, doors are preferred, the layer descends over a round; exposure differs standing and crouched), door logic and spread rates, collision, NPC placement and behaviour, the helper / area of refuge / floor-warden roll call, building graph analysis (safety distances, exit removal, critical exit, dead ends, single-exit zones, farthest point, determinism, timing), the exposure dose and ASET/RSET margins, map validation and solvability from every seat with the usual exit blocked, the editor's pure operations, the homography and trace-assist functions on synthetic images, the best-route search, and the score and checklist logic.
 
 | Test file | Tests | Focus |
 |---|---:|---|
 | `photoToMap.test.mjs` | 10 | reading → grid builder, validation, edge cases |
-| `editorOps.test.mjs` | 11 | paint/fill/exit/seat/undo/redo/validation, scripted trace speed |
+| `editorOps.test.mjs` | 20 | paint/fill/exit/seat/undo/redo/validation, scripted trace speed |
 | `samples.test.mjs` | 6 | sample shapes, solvability per seat, furnishing all building types |
 | `homography.test.mjs` | 8 | identity, affine, perspective, inverse, bilinear, warp |
 | `traceAssist.test.mjs` | 7 | adaptive threshold, blobs, options, corridor handling |
@@ -561,7 +561,12 @@ Run `npm test`. At the time of writing the suite had **219 passing node tests** 
 | `about.test.mjs` | 3 | About copy and sources |
 | `perf.test.mjs` | 3 | performance tunables |
 | `refuge.test.mjs` | 13 | helper placement + refuge choice on all 6 maps × seats, follow/wait/release, exposure multiplier, sheltering, roll call correctness, recorder events, checklist items, warden |
-| `aiReader.test.mjs` | 27 | demo plan reading with `imageAspect` 1.5 → 44×29, exit lettering by walk distance + printed IDs, `readerStatus` end date, `ENDED` with no fetch, GET status never calls Fireworks, 401/402/403 → `ACCESS_ENDED`, 429 → `BUSY`, timeout, invalid JSON + one repair, no key or raw Fireworks text in any response, origin check, rate limit, width/height validation, mock mode, disabled switches, `auto` default + `MAP_MODEL` override, `servedModel` sanitising/label/repair, Nexus Auto copy and privacy wording |
+| `aiReader.test.mjs` | 29 | demo plan reading with `imageAspect` 1.5 → 44×29, exit lettering by walk distance + printed IDs, `readerStatus` end date, `ENDED` with no fetch, GET status never calls Fireworks, 401/402/403 → `ACCESS_ENDED`, 429 → `BUSY`, timeout, invalid JSON + one repair, no key or raw Fireworks text in any response, origin check, rate limit, width/height validation, mock mode, disabled switches, `auto` default + `MAP_MODEL` override, `servedModel` sanitising/label/repair, Nexus Auto copy and privacy wording |
+| `npcFixes.test.mjs` | 8 | no cycling or circling on all six maps, follower habit and hesitation, exit hysteresis, guided helper and refuge |
+| `npcLook.test.mjs` | 10 | deterministic appearance, warden and helper colours, speech-bubble wrapping and layout, pose budget |
+| `realism.test.mjs` | 16 | zones, sounder-strobes, emergency lighting, sprinklers and suppression, smoke while sprinklers run, realism tips |
+| `roomId.test.mjs` | 4 | L- and U-shaped rooms and corridors from the AI reading, seat placement without a you-are-here marker |
+| `rules.test.mjs` | 4 | one rules source for the landing page, About page and debrief checklist, plain https sources |
 
 ### 8.2 Browser checks
 
@@ -583,7 +588,7 @@ The building analysis / ASET / block-mode layer (mechanics 5) was verified in he
 
 | Check | Observed |
 |---|---|
-| Sample picker REPORT preview | Heat map canvas drawn (360×360), 5 findings ("Exit A carries 52% of this floor…"), BACK returns to the cards |
+| Sample picker REPORT preview | Heat map canvas drawn (360×360), 5 findings ("Exit A carries 53% of this floor…"), BACK returns to the cards |
 | Briefing, USUAL mode | No critical line; BLOCK THE MOST CRITICAL EXIT toggle present |
 | Briefing, CRITICAL mode | `EXIT A SERVES MOST OF THIS FLOOR.`, `IN CRITICAL MODE BOTH SEATS BLOCK THE SAME EXIT.`, toggle on, `exitb.blockMode = critical` in local storage, HUD `EXIT A BLOCKED` |
 | Pause panel | BLOCKED EXIT toggle present; switching back to USUAL restores `EXIT B BLOCKED` and persists the choice |
@@ -731,7 +736,7 @@ exit-b/
       Hud.jsx / minimap.js / compass.js / hudStore.js
       EndScreens.jsx / RollCall.jsx / Debrief.jsx / debriefDraw.js
       HowToPlay.jsx / ErrorBoundary.jsx
-  tests/                node --test suite (16 files, 219 tests)
+  tests/                node --test suite (21 files, 225 tests)
   CLAUDE.md             living "Current state" notes kept by Claude Code
 ```
 
@@ -746,19 +751,20 @@ The whole project was built in VS Code with **Claude Code routed through Firewor
 
 ### Daily log
 
-| Day | Focus | Evidence |
-|---|---|---|
-| 14 Dec | Concept, plan, Nexus setup | `<screenshot of /status and the model footer>` |
-| 15 Dec | First-person walking, fire, smoke, round, landing page | `<screenshots>` |
-| 16 Dec | Environment, smoke, HUD, results, tracing, doors, assembly point, lift, NPCs, debrief, sound, About | `<screenshots>` |
-| 17 Dec | `<fill in>` | `<screenshots>` |
-| 18 Dec | `<fill in>` | `<screenshots>` |
-| 19 Dec | `<fill in>` | `<screenshots>` |
-| 20 Dec | Playtest, video, deploy, submit | `<screenshots>` |
+The days below follow the public commit history on GitHub.
 
-Nexus routed routine edits to fast open-weight models (the Claude Code footer showed a Deepseek Ultrafast model during development) while the session ran on Nexus Auto. `<ADD: one or two lines on cost or speed observations from the Nexus dashboard>`
+| Day | Focus |
+|---|---|
+| 14 Dec | Concept, plan, Nexus setup |
+| 15 Dec | First-person walkable building |
+| 16 Dec | Doors and assembly point, lift trap, coworkers and the Q shout, minimap, building maths, block mode, ASET/RSET dose and heat map |
+| 17 Dec | Friendlier coworkers, helper follow, realism systems (zones, alarms, emergency lighting, sprinklers), safety rules and awareness |
+| 18 to 19 Dec | AI map reader: READ WITH AI or trace on device, reader server with end date and safe errors, Nexus Auto with the served model shown, L- and U-shaped plans |
+| 20 Dec | Final reader fix, playtest, video, submit |
 
-The prompts, `CLAUDE.md` and `docs/SESSION_LOG*.md` are kept in the repository as the build record.
+Nexus routed routine edits to fast open-weight models (the Claude Code footer showed a Deepseek Ultrafast model during development) while the session ran on Nexus Auto.
+
+The commit history is the public build record.
 
 ## 14. Future work
 
@@ -782,6 +788,7 @@ The prompts, `CLAUDE.md` and `docs/SESSION_LOG*.md` are kept in the repository a
 
 **Methods:**
 
+- Pasquel Mohottige, I., Habibi Gharakheili, H., Vishwanath, A., Kanhere, S. S., and Sivaraman, V. (2020). Evaluating emergency evacuation events. *IoTDI 2020*, UNSW Sydney.
 - Bradley, D., and Roth, G. (2007). Adaptive thresholding using the integral image. *Journal of Graphics Tools*, 12(2), 13 to 21.
 - Hart, P. E., Nilsson, N. J., and Raphael, B. (1968). A formal basis for the heuristic determination of minimum cost paths. *IEEE Transactions on Systems Science and Cybernetics*, 4(2), 100 to 107.
 - Hartley, R., and Zisserman, A. (2003). *Multiple View Geometry in Computer Vision* (2nd ed.). Cambridge University Press.
